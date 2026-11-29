@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -57,6 +58,38 @@ def test_windows_job_reaps_descendant_even_after_parent_exit(parent_exits):
         process.stdout.close()
         if child_handle:
             kernel.CloseHandle(child_handle)
+
+
+@pytest.mark.skipif(os.name == 'nt' or not Path('/proc').is_dir(),
+                    reason='POSIX process-group integration requires /proc')
+def test_posix_timeout_kills_descendant_after_leader_exits(monkeypatch):
+    support = load_support()
+    monkeypatch.setattr(support, 'POSIX_TERMINATION_GRACE', 0.1)
+    script = (
+        'import subprocess,sys\n'
+        'child=subprocess.Popen([sys.executable,"-c",'
+        '"import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); time.sleep(30)"],'
+        'stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n'
+        'print(child.pid,flush=True)\n'
+    )
+    process = support.start_process([sys.executable, '-c', script], stdout=subprocess.PIPE, text=True)
+    child_pid = int(process.stdout.readline())
+    try:
+        assert process.wait(timeout=5) == 0
+        support.terminate_process_group(process)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            stat_path = Path(f'/proc/{child_pid}/stat')
+            if not stat_path.exists() or stat_path.read_text().split(')', 1)[1].strip().split()[0] == 'Z':
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail('descendant remained alive after process-group termination')
+        assert process.poll() == 0
+    finally:
+        if process.poll() is None:
+            support.terminate_process_group(process)
+        process.stdout.close()
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows suspended-process setup failure')

@@ -52,15 +52,31 @@ ATTACHMENT = {
     "source_container": "career-folder",
     "source_id": "compensation-scan",
 }
+ARCHIVE_ARTWORK = {
+    "source_provider": "Synthetic Drive",
+    "source_container": "archive-folder",
+    "source_id": "historical-cover-art",
+}
+EXCLUDED_ARTIFACT = {
+    "source_provider": "Synthetic Drive",
+    "source_container": "career-folder",
+    "source_id": "excluded-artifact",
+}
+PROTECTED_PROVIDER_FILE = {
+    "source_provider": "Protected Provider",
+    "source_container": "personal",
+    "source_id": "protected-file",
+}
 
 
-def packet(*, candidates, canonical=None, mentions=None, designations=None, excluded=None):
+def packet(*, candidates, canonical=None, mentions=None, designations=None, excluded=None,
+           candidate_enumeration=None):
     if canonical is None:
         canonical = [
             {**INDEX, "owner": "remember-me", "evidence_reference": "verified-index"},
             {**TECHNOLOGY, "owner": "remember-me", "evidence_reference": "verified-index-topic"},
         ]
-    return {
+    result = {
         "schema_version": 1,
         "profile": PROFILE,
         "canonical_records": canonical,
@@ -69,6 +85,8 @@ def packet(*, candidates, canonical=None, mentions=None, designations=None, excl
         "excluded": excluded or [],
         "candidates": candidates,
     }
+    result["candidate_enumeration"] = candidate_enumeration or {"complete": True, "gaps": []}
+    return result
 
 
 def identity_key(identity):
@@ -140,6 +158,97 @@ def test_canonical_mention_and_explicit_binary_designation_have_distinct_basis()
         "reference": "verified-index-topic",
     } in technology["inclusion_basis"]
     assert result["complete"]
+
+
+def test_only_direct_support_mentions_create_required_identities():
+    result = scope.select_sources(packet(
+        candidates=[PROFILE, INDEX, TECHNOLOGY, SALARY, ARCHIVE_ARTWORK,
+                    EXCLUDED_ARTIFACT, PROTECTED_PROVIDER_FILE],
+        mentions=[
+            {
+                "from": TECHNOLOGY,
+                "reference": "salary-details.csv",
+                "state": "resolved",
+                "targets": [SALARY],
+                "purpose": "direct-support",
+            },
+            {
+                "from": TECHNOLOGY,
+                "reference": "Imported from a legacy archive",
+                "state": "resolved",
+                "targets": [ARCHIVE_ARTWORK],
+                "purpose": "provenance",
+            },
+            {
+                "from": TECHNOLOGY,
+                "reference": "/Users/example/Desktop/diagnostic.log",
+                "state": "out-of-scope",
+                "targets": [],
+                "purpose": "device-local",
+            },
+            {
+                "from": TECHNOLOGY,
+                "reference": "archive/old-cover.png",
+                "state": "not-found",
+                "targets": [],
+                "purpose": "superseded-name",
+            },
+            {
+                "from": TECHNOLOGY,
+                "reference": "excluded-artifact.bin",
+                "state": "resolved",
+                "targets": [EXCLUDED_ARTIFACT],
+                "purpose": "explicitly-excluded",
+            },
+            {
+                "from": TECHNOLOGY,
+                "reference": "protected-provider-link",
+                "state": "resolved",
+                "targets": [PROTECTED_PROVIDER_FILE],
+                "purpose": "protected-provider",
+            },
+        ],
+        excluded=[EXCLUDED_ARTIFACT],
+    ))
+
+    selected = selected_map(result)
+    assert identity_key(SALARY) in selected
+    assert identity_key(ARCHIVE_ARTWORK) not in selected
+    assert identity_key(EXCLUDED_ARTIFACT) not in selected
+    assert identity_key(PROTECTED_PROVIDER_FILE) not in selected
+    assert result["complete"]
+    assert result["coverage_gaps"] == []
+
+
+def test_ambiguous_required_reference_is_local_and_keeps_independent_selection():
+    result = scope.select_sources(packet(
+        candidates=[PROFILE, INDEX, TECHNOLOGY, SALARY, ATTACHMENT, TRANSCRIPT],
+        mentions=[{
+            "from": TECHNOLOGY,
+            "reference": "ambiguous-supporting-file",
+            "state": "ambiguous",
+            "targets": [SALARY, ATTACHMENT],
+            "purpose": "direct-support",
+        }],
+        designations=[{
+            **TRANSCRIPT,
+            "designation_reference": "independent-explicit-designation",
+        }],
+    ))
+
+    selected = selected_map(result)
+    assert identity_key(PROFILE) in selected
+    assert identity_key(INDEX) in selected
+    assert identity_key(TECHNOLOGY) in selected
+    assert selected[identity_key(TRANSCRIPT)] == {"user-designation"}
+    assert identity_key(SALARY) not in selected
+    assert identity_key(ATTACHMENT) not in selected
+    assert result["coverage_gaps"] == [{
+        "kind": "ambiguous-reference",
+        "from": TECHNOLOGY,
+        "reference": "ambiguous-supporting-file",
+        "state": "ambiguous",
+    }]
 
 
 def test_supporting_file_links_do_not_expand_scope_even_for_user_designated_parent():
@@ -255,6 +364,78 @@ def test_conflicting_resolutions_for_one_canonical_reference_are_not_selected():
     assert identity_key(ATTACHMENT) not in selected
 
 
+def test_alias_rows_and_duplicate_targets_do_not_suppress_a_real_reference_gap():
+    alias_salary = SALARY | {"source_path": "career/salary-current.csv"}
+    second_alias_salary = SALARY | {"source_path": "archive/salary-old-name.csv"}
+    result = scope.select_sources(packet(
+        candidates=[PROFILE, INDEX, TECHNOLOGY, alias_salary, second_alias_salary],
+        mentions=[
+            {
+                "from": TECHNOLOGY,
+                "reference": "salary-current.csv",
+                "state": "resolved",
+                "targets": [SALARY, alias_salary],
+            },
+            {
+                "from": TECHNOLOGY,
+                "reference": "salary-current.csv",
+                "state": "inaccessible",
+                "targets": [],
+            },
+        ],
+    ))
+
+    assert identity_key(SALARY) not in selected_map(result)
+    assert [gap["kind"] for gap in result["coverage_gaps"]] == [
+        "conflicting-reference-resolution",
+    ]
+    assert identity_key(INDEX) in selected_map(result)
+    assert identity_key(TECHNOLOGY) in selected_map(result)
+
+
+def test_malformed_reference_purpose_is_an_invalid_packet():
+    with pytest.raises(scope.ScopeError, match="purpose is invalid"):
+        scope.select_sources(packet(
+            candidates=[PROFILE, INDEX, TECHNOLOGY],
+            mentions=[{
+                "from": TECHNOLOGY,
+                "reference": "salary-details.csv",
+                "state": "ambiguous",
+                "targets": [],
+                "purpose": "probably-supporting",
+            }],
+        ))
+
+
+def test_incomplete_candidate_pagination_keeps_known_selection_and_uncertainty():
+    result = scope.select_sources(packet(
+        candidates=[PROFILE, INDEX, TECHNOLOGY, TRANSCRIPT],
+        candidate_enumeration={
+            "complete": False,
+            "gaps": [{
+                "boundary": "Synthetic Drive:career-folder",
+                "reason": "pagination-incomplete",
+            }],
+        },
+    ))
+
+    selected = selected_map(result)
+    assert identity_key(PROFILE) in selected
+    assert identity_key(INDEX) in selected
+    assert identity_key(TECHNOLOGY) in selected
+    assert identity_key(TRANSCRIPT) not in selected
+    assert result["complete"] is False
+    assert result["candidate_enumeration"] == {
+        "complete": False,
+        "gaps": [{
+            "kind": "candidate-enumeration-incomplete",
+            "boundary": "Synthetic Drive:career-folder",
+            "state": "pagination-incomplete",
+        }],
+    }
+    assert not any("retire" in key or "delet" in key for key in result)
+
+
 def test_excluded_required_reference_is_a_gap_but_unrelated_excluded_neighbor_is_not():
     result = scope.select_sources(packet(
         candidates=[PROFILE, INDEX, TECHNOLOGY, SALARY, TRANSCRIPT],
@@ -303,3 +484,36 @@ def test_cli_reports_a_valid_selection_and_returns_nonzero_for_coverage_gaps(tmp
 
     assert incomplete.returncode == 1
     assert not json.loads(incomplete.stdout)["complete"]
+
+    invalid_input = tmp_path / "invalid.json"
+    invalid_input.write_text(json.dumps(packet(
+        candidates=[PROFILE, INDEX, TECHNOLOGY],
+        mentions=[{
+            "from": TECHNOLOGY,
+            "reference": "salary-details.csv",
+            "state": "ambiguous",
+            "targets": [],
+            "purpose": "maybe-supporting",
+        }],
+    )))
+    invalid = subprocess.run(
+        [sys.executable, str(SCRIPT), str(invalid_input)],
+        capture_output=True,
+        text=True,
+    )
+
+    assert invalid.returncode == 2
+    assert "error" in json.loads(invalid.stdout)
+
+
+def test_missing_enumeration_is_unknown_and_cli_returns_incomplete(tmp_path):
+    value = packet(candidates=[PROFILE], canonical=[])
+    del value["candidate_enumeration"]
+    result = scope.select_sources(value)
+    assert result["complete"] is False
+    assert result["candidate_enumeration"]["complete"] is None
+    assert identity_key(PROFILE) in selected_map(result)
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps(value))
+    process = subprocess.run([sys.executable, str(SCRIPT), str(path)], capture_output=True, text=True)
+    assert process.returncode == 1

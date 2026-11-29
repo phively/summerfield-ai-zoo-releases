@@ -398,6 +398,108 @@ def test_remember_me_audit_uses_work_smarter_owned_protocol() -> None:
     assert "Only a completed review of the full Remember Me file set" in records
 
 
+def test_cleanup_review_is_identity_bound_and_records_usefulness_reasons() -> None:
+    audit = read(ROOT / "shared" / "record-audits.md")
+
+    assert "## Bounded cleanup review" in audit
+    for phrase in (
+        "canonical indexes", "owner records", "direct references",
+        "current backup manifest", "canonical permission profile",
+        "by scoped identity",
+    ):
+        assert phrase in audit
+    for phrase in (
+        "Folder membership", "filename", "prior inclusion", "permission status",
+        "do not confer eligibility",
+    ):
+        assert phrase in audit
+    for phrase in (
+        "duplication", "superseded claims", "unique current context",
+        "useful historical reasoning", "unresolved contradiction",
+        "identity", "location", "eligibility", "usefulness", "rationale", "uncertainty",
+    ):
+        assert phrase in audit
+
+
+def test_cleanup_source_and_grant_actions_keep_their_owners() -> None:
+    contract = read(ROOT / "shared" / "handoff-contracts.md")
+    records = read(ROOT / "skills" / "remember-me" / "references" / "record-management.md")
+
+    for phrase in (
+        "bounded cleanup review", "current record owner", "backup removal",
+        "permission changes", "pending backup sync",
+    ):
+        assert phrase in contract + records
+    assert "read back from the current canonical permission profile" in contract
+    assert "Do not revoke grants automatically" in contract
+    assert "backup-only request does not authorize source edits or grant changes" in contract
+
+
+def test_scoped_cleanup_preserves_full_audit_metadata_and_separates_weekly_reporting() -> None:
+    remember_path = ROOT / "skills" / "remember-me" / "SKILL.md"
+    records_path = ROOT / "skills" / "remember-me" / "references" / "record-management.md"
+    weekly_path = ROOT / "skills" / "record-backup" / "references" / "weekly-reconciliation.md"
+    remember = read(remember_path)
+    records = read(records_path)
+    weekly = read(weekly_path)
+
+    assert "bounded cleanup review does not advance `last-audited`" in remember + records
+    assert "Only a completed review of the full Remember Me file set" in records
+    for source_path, source, link, heading in (
+        (
+            remember_path,
+            remember,
+            "../../shared/record-audits.md#bounded-cleanup-review",
+            "## Bounded cleanup review",
+        ),
+        (
+            remember_path,
+            remember,
+            "../../shared/handoff-contracts.md#remember-me-and-record-backup-bounded-cleanup-handoff",
+            "## Remember Me and Record Backup: bounded cleanup handoff",
+        ),
+        (
+            remember_path,
+            remember,
+            "references/record-management.md#bounded-cleanup-review",
+            "### Bounded cleanup review",
+        ),
+        (
+            records_path,
+            records,
+            "../../../shared/record-audits.md#bounded-cleanup-review",
+            "## Bounded cleanup review",
+        ),
+        (
+            records_path,
+            records,
+            "../../../shared/handoff-contracts.md#remember-me-and-record-backup-bounded-cleanup-handoff",
+            "## Remember Me and Record Backup: bounded cleanup handoff",
+        ),
+        (
+            weekly_path,
+            weekly,
+            "../../../shared/record-audits.md#bounded-cleanup-review",
+            "## Bounded cleanup review",
+        ),
+        (
+            weekly_path,
+            weekly,
+            "../../../shared/handoff-contracts.md#remember-me-and-record-backup-bounded-cleanup-handoff",
+            "## Remember Me and Record Backup: bounded cleanup handoff",
+        ),
+    ):
+        assert link in source
+        target = (source_path.parent / link.split("#", 1)[0]).resolve()
+        assert target.is_file()
+        assert heading in read(target)
+    for phrase in (
+        "source preservation", "backup scope", "permission changes", "pending sync",
+        "cleanup handoff",
+    ):
+        assert phrase in weekly
+
+
 def test_remember_me_audit_validator_reads_no_superb_skills_resource() -> None:
     validator = load_validator()
     original_read = validator.read
@@ -475,12 +577,15 @@ def test_record_backup_preserves_authority_and_has_three_modes() -> None:
     restore = read(root / "references" / "restore-staging.md")
 
     assert "GitHub is backup and recovery history only" in skill
-    assert "An on-demand backup uses the daily-sync procedure" in skill
+    assert "An on-demand incremental backup uses the daily-sync procedure" in skill
     assert "independent remote read" in skill
     assert "weekly reconciliation" in skill
     assert "records" in schema and "backup-index.json" in schema
     assert "do not create an empty content commit" in daily
     assert "rediscover the complete configured scope" in weekly
+    assert "metadata and version matches are an intermediate checkpoint" in weekly.lower()
+    assert "Weekly scheduler task template" in weekly
+    assert "first unfinished phase" in weekly
     assert "Obtain explicit confirmation" in restore
     assert "$record-backup" in agent
 

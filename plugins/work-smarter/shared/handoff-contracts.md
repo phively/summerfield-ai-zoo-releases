@@ -64,6 +64,18 @@ The invoking skill must apply only relevant context. `research-briefing` may use
 
 Other bundled skills must not maintain competing personal-profile files. A current-task override remains local to the task unless this update contract completes an authorized durable change.
 
+## Remember Me and Record Backup: bounded cleanup handoff
+
+| Contract field | Requirement |
+| --- | --- |
+| Invoking skill | `remember-me` for a user-requested cleanup review, or `record-backup` when a backup reconciliation surfaces a cleanup candidate |
+| Receiving skill | `remember-me` for source usefulness and owner routing; `record-backup` for backup-scope and destination actions |
+| Required input | Pass the candidate's scoped identity and location, the current owner and authority, the actual content or a bounded retrieval path, direct-reference evidence, current backup presence, and current grant status. State the user's requested cleanup scope and any explicit action approval. |
+| Expected output | Return an identity-bound proposal with the usefulness or authority finding, rationale, uncertainty, proposed owner action, current backup scope/removal status, permission status, and pending sync. A proposal remains distinct from a completed source write, backup removal, or permission change. |
+| Authority | The source's current record owner controls canonical content and source lifecycle. Record Backup controls backup scope and authorized destination removal. The canonical permission profile controls grants; GitHub is backup history and does not replace source or profile authority. |
+| User confirmation | A review request authorizes assessment only. Obtain the applicable explicit approval before a source write, backup removal, or grant change. A backup-only request does not authorize source edits or grant changes. Do not revoke grants automatically when backup removals are proposed or completed. Preserve active per-file grants and approved category exceptions unless their separate removal is explicitly approved, then read back from the current canonical permission profile. |
+| Reporting | Report source preservation or edits, backup scope and removals, permission changes, and pending backup sync as separate outcomes. Do not claim a source edit, removal, or grant change from an acknowledgement without its required readback. |
+
 ## Remember Me to External Domain Owner
 
 | Contract field | Requirement |

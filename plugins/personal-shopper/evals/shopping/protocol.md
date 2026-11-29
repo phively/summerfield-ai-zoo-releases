@@ -276,9 +276,8 @@ actual skill activation and captured tool trace. Deterministic controls use
 
 ## B12 native preservation inputs
 
-B12 requires Google Sheets only. The user removed Excel from this acceptance
-gate on 2026-10-26; an unavailable Excel connection does not block completion.
-The skill's guidance for optional Excel use is unchanged.
+B12 requires native preservation in Google Sheets. Excel availability is
+outside the B12 acceptance criteria.
 
 Use the `native-sheets-preservation` profile only with a controller-created
 disposable workbook seeded with synthetic records. The live canonical grocery

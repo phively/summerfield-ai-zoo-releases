@@ -1,0 +1,39 @@
+# Weekly reconciliation runner
+
+Use the installed `scripts/weekly_runner.py` with its sibling helpers from the same package revision. The host invokes the runner through its local shell. The host calls the authorized providers and supplies their results. The runner orders the operations, executes the scope and cadence helpers, validates materialized snapshots and preservation packets, and produces the final receipt. Provider evidence still has to come from independent reads against the bound source, repository, branch, commit, and tree.
+
+## Run and checkpoint
+
+Start an attempt in a new private scratch directory using the stable run ID. The default mode is dry run. Pass `--mode publish` only with verified authorization for the configured destination and operation. Record the runner SHA-256 from its first response in redacted run evidence. Run the following commands through the host shell with the actual paths and identifiers.
+
+```sh
+python3 scripts/weekly_runner.py SCRATCH --start RUN_ID
+python3 scripts/weekly_runner.py SCRATCH --submit RESPONSE.json
+python3 scripts/weekly_runner.py SCRATCH --receipt-bytes
+```
+
+The first two commands return `run_id`, `sequence`, `request`, and a checkpoint. Perform the requested action and submit the exact run ID and sequence with `action`, `outcome` (`complete` or `blocked`), and an `evidence` object. For an observed blocker, include the applicable closed receipt `reason` code. Use `unknown` only when the cause is unknown. Call the runner with only `SCRATCH` to read the current request after a lost response. An identical retry of the most recent response is safe. A stale response for a different action or sequence is rejected.
+
+The profile read supplies the configured fallback. Save and read back the initial runner checkpoint before other provider reads when the fallback supports it. After each step that advances completed phases, save the runner's returned checkpoint with the existing checkpoint helper or equivalent authorized fallback and read it back. Include `checkpoint_readback: false` with the next response when that persistence fails. This records the gap while permitting independent reads. Inventory and successful selector execution are recorded together when both complete. For a hard stop, keep the last durable checkpoint. The next scheduled attempt gets a new scratch directory and run ID.
+
+## Provider responses
+
+Use the [weekly procedure](weekly-reconciliation.md) for the original tool calls and checks. Keep raw provider payloads and selector inputs in private, disposable scratch. The response keys below name the evidence consumed by the runner.
+
+| Request | Evidence |
+| --- | --- |
+| `profile_validation` | `profile_identity` in selector identity form, `destination` as repository and branch, `protected_roots` from the profile, and `older_snapshot_recovery` from the canonical schedule if present. |
+| `destination_validation` | The same `destination`, exact full `head` SHA, independently observed `private_and_pinned: true`, and `indexed_identities` plus any `manual_remote_verifications` from the complete pinned index. |
+| `publication_capability` | `head` and `conditional_non_forced: true` only when the current authorized interface supports a conditional non-forced write against that head. Include `probe_writes: false` in dry runs. Honor `allow_probe` and use only a disposable staging branch for an authorized probe. |
+| `candidate_inventory` | The complete `scope_packet` defined by [source discovery](source-discovery.md), including enumeration completeness and gaps. Resolve canonical references and exclusions from fresh authority evidence. On receipt of the packet, the runner invokes the selector internally. Read `selection_exit_status`. A 1 returns independently selected records for further work. A 2 blocks capture and lets independent recovery continue. |
+| `permissions_and_capture` | `dispositions` with one `identity` and `status` for every selected or pinned indexed record. Use `captured`, `unchanged`, `stale-retained`, `retained-out-of-scope`, `newly-blocked`, `deferred-dependent`, or `unresolved` based on the existing authorization, byte, and scope checks. Include `source_evidence` for reusable authorized records using the freshly verified identity, version, path, byte size, and SHA-256. Unresolved prior identities keep the stage selection incomplete. |
+| `source_recheck_and_validation` | `expected_head`, `rechecked: true` after the final independent source check, `snapshot_root`, applicable `validation` arguments, and boolean `content_change`. A changed stage requires the exact `staged_commit`, validated capture coverage, and `staged_readback` with `commit`, `parents`, and `tree_id` from an independent read of that Git object before updating the branch. The runner checks the sole parent and compares the Git tree with the validated snapshot. When the profile protects paths, supply the [preservation packet](destination-preservation.md) for that same tree. Pinned, unchanged protected subtrees can be represented by their verified object IDs. |
+| `content_publication_and_readback` | A fresh independent `matched: true` comparison and its exact `commit`. For changed content, require `allow_git_write: true` and use the requested expected head and staged commit with a non-forced conditional update. Return `published: true` and the observed `tree_id` only after readback. Supply the updated preservation packet when applicable. Inspect remote state before retrying a lost acknowledgement. A competing head blocks this stage. Revalidate from fresh discovery before a new write. |
+| `latest_snapshot_recovery` and `older_snapshot_recovery` | The requested `commit`, `snapshot_root`, `mappings_verified: true` after independent remote reads and byte validation, and `result` of `fresh` or `authorized_reuse`. The runner validates the materialized snapshot. For authorized reuse, include `reuse_packets` with each verification `entry`, the freshly checked `record`, observed `remote_blob_id`, and the requested `snapshot_commit`. |
+| `older_policy` | The verified receipt history and eligible content commit history specified in [older snapshot recovery policy](weekly-reconciliation.md#older-snapshot-recovery-policy). Supply `history_complete`, `receipts`, `snapshots_complete`, and `snapshots`. The runner binds the policy, start time, and pinned latest commit. A due decision can request `older_target_history` to resolve an unconfirmed target. Supply `snapshots_complete` and `snapshots` in that response. |
+| `finalize_receipt` | The remaining bounded receipt fields specified in [receipts and reporting](receipts-and-reporting.md), including timestamps, counts, diagnostics, and independently proven checks. The runner derives phase outcomes, result, recovery decisions, and the verified SHA. |
+| `fallback_readback` and `github_readback` | The SHA-256 of independently read-back receipt bytes as `receipt_sha256`. Export the exact validated bytes with `--receipt-bytes`. For GitHub, independently verify the receipt and README, and supply `reporting_commit`, the requested `parent`, `content_and_readme_verified: true`, the exact `readme_sha256`, a neutral `readback_reference`, and the preservation packet when applicable. When the configured fallback requires a GitHub write in a dry run, report blocked persistence and preserve the run ID. |
+
+For `publication_record_readback`, export the exact record using `--publication-record-bytes`. Store it in the durable fallback/publication record outside the GitHub commit, independently read it back, and supply its `record_sha256`.
+
+Stop at the runner's `done` response and report its status, receipt persistence, and any unfinished phase. The runner returns an explicit failure if neither authorized receipt path can be verified. An authorized publish run with pending delivery remains incomplete. Its immutable receipt retains the audit outcome.

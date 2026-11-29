@@ -6,6 +6,7 @@ import time
 
 
 IS_WINDOWS = os.name == 'nt'
+POSIX_TERMINATION_GRACE = 5
 
 
 def acquire_lock(handle):
@@ -170,26 +171,42 @@ def close_process(process):
         process._evaluation_job = None
 
 
+def _process_group_exists(process_group_id):
+    try:
+        os.killpg(process_group_id, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def terminate_process_group(process):
     try:
         if IS_WINDOWS:
             process._evaluation_job.terminate()
-        else:
             try:
-                os.killpg(process.pid, signal.SIGTERM)
+                return process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                process._evaluation_job.terminate()
+                return process.communicate()
+        process_group_id = process.pid
+        try:
+            os.killpg(process_group_id, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        deadline = time.monotonic() + POSIX_TERMINATION_GRACE
+        while True:
+            process.poll()
+            if not _process_group_exists(process_group_id) or time.monotonic() >= deadline:
+                break
+            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+        if _process_group_exists(process_group_id):
+            try:
+                os.killpg(process_group_id, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        try:
-            return process.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            if IS_WINDOWS:
-                process._evaluation_job.terminate()
-            else:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            return process.communicate()
+        return process.communicate()
     finally:
         close_process(process)
 

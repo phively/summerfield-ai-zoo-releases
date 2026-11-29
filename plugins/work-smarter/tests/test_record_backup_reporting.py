@@ -36,7 +36,14 @@ def receipt(number=1, mode="daily"):
         "discovery": {"listing_calls": 2, "content_reads": 3, "duplicates": 1, "pointer_cycles": 0, "retries": 0},
     }
     if mode == "weekly":
-        result.update(repaired_items=[], unrecoverable_gaps=[], source_access_limits=[], restore_test="latest snapshot reconstructed")
+        result["checks"].update({
+            "profile_validation": True,
+            "destination_validation": True,
+            "publication_capability": True,
+        })
+        result.update(scope="configured_scope", exclusions="profile_exclusions_applied",
+                      history_coverage="unknown", repaired_items=[], unrecoverable_gaps=[],
+                      source_access_limits=[], restore_test="not_attempted")
     return result
 
 
@@ -691,6 +698,40 @@ def test_incomplete_receipt_without_additions_remains_valid():
     assert "personal_data_additions" not in validated
 
 
+def test_incomplete_weekly_recovery_can_retain_complete_capture_coverage():
+    counts = {status: 0 for status in reporting.CAPTURE_COUNT_FIELDS}
+    counts["unchanged"] = 1
+    coverage = {
+        "version": 1,
+        "selection_complete": True,
+        "coverage_complete": True,
+        "selected_count": 1,
+        "required_reference_gaps": 0,
+        "unknown_identity_reference_gaps": 0,
+        "outcome_counts": counts,
+        "outcomes": [{"display_reference": "record-0123456789abcdef", "status": "unchanged"}],
+        "prior_identity_state": "verified",
+        "prior_identity_references": [],
+        "content_change_required": False,
+        "age_seconds": {
+            "known_source_change": [],
+            "first_observed_lower_bound": [],
+            "unknown": 0,
+        },
+    }
+    value = receipt(mode="weekly") | {"capture_coverage": coverage}
+    value.update(
+        status="incomplete",
+        current_state_complete=False,
+        checks={"local_snapshot": True, "remote_snapshot": True, "full_latest_restore": False},
+    )
+
+    validated = reporting.validate_receipt(value, "run-1")
+
+    assert validated["capture_coverage"]["coverage_complete"] is True
+    assert validated["current_state_complete"] is False
+
+
 def test_legacy_grant_identifier_is_retained_in_notice():
     record = personal_record()
     auth = authorization(record) | {"grant_id": "legacy-grant"}
@@ -719,3 +760,1586 @@ def test_additions_cli_uses_supplied_verified_context(tmp_path):
     output = json.loads(completed.stdout)
     assert len(output["personal_data_additions"]) == 1
     assert output["coverage_limits"] == []
+
+
+def capture_context():
+    profile = {"source_provider": "drive", "source_container": "personal", "source_id": "profile"}
+    unchanged = {"source_provider": "drive", "source_container": "personal", "source_id": "unchanged"}
+    stale = {"source_provider": "drive", "source_container": "personal", "source_id": "stale"}
+    blocked = {"source_provider": "drive", "source_container": "personal", "source_id": "blocked"}
+    deferred_a = {"source_provider": "drive", "source_container": "personal", "source_id": "deferred-a"}
+    deferred_b = {"source_provider": "drive", "source_container": "personal", "source_id": "deferred-b"}
+    stored = {"source_provider": "drive", "source_container": "personal", "source_id": "stored"}
+    captured = {"source_provider": "drive", "source_container": "personal", "source_id": "captured"}
+    identities = [profile, unchanged, stale, blocked, deferred_a, deferred_b, stored, captured]
+    statuses = [
+        (profile, "unchanged"), (unchanged, "unchanged"), (stale, "stale-retained"),
+        (blocked, "newly-blocked"), (deferred_a, "deferred-dependent"),
+        (deferred_b, "deferred-dependent"), (stored, "stored-only"), (captured, "captured"),
+    ]
+    groups = [{"id": "group-1", "members": [deferred_a, deferred_b],
+               "reason": "inseparable synthetic update", "evidence_reference": "synthetic group"}]
+    outcomes = [{"identity": identity, "status": status,
+                 **({"group_id": "group-1"} if status == "deferred-dependent" else {})}
+                for identity, status in statuses]
+    outcome_counts = {name: sum(status == name for _, status in statuses) for name in (
+        "captured", "unchanged", "stale-retained", "newly-blocked", "deferred-dependent",
+        "stored-only", "unselected-retained", "owner-removed",
+    )}
+    selected = [profile, unchanged, stale, blocked, deferred_a, deferred_b, captured]
+    gap = {"kind": "missing-reference", "from": profile, "reference": "private-missing-name"}
+    extension = {
+        "version": 1, "selection_complete": True, "selected_identities": selected,
+        "required_reference_gaps": [gap], "outcomes": outcomes, "dependent_groups": groups,
+        "coverage_complete": False,
+    }
+    manifest_records = [
+        {"source_provider": identity["source_provider"],
+         "source_container": identity["source_container"], "source_id": identity["source_id"],
+         "repository_path": f"records/{identity['source_id']}.md",
+         **({"selection_status": "retained-out-of-scope"} if identity == stored else {})}
+        for identity, status in statuses if status != "newly-blocked" and status != "deferred-dependent" or identity == deferred_a
+    ]
+    manifest = {"schema_version": 1, "records": manifest_records, "capture_coverage": extension}
+    manifest_bytes = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    validated_transition = {
+        "version": 1, "selection_complete": True, "coverage_complete": False,
+        "selected_identities": selected, "required_reference_gaps": [gap],
+        "outcomes": outcomes, "outcome_counts": outcome_counts, "dependent_groups": groups,
+        "content_change_required": True,
+    }
+    return {
+        "profile": profile, "stale": stale, "blocked": blocked, "deferred_a": deferred_a,
+        "deferred_b": deferred_b, "stored": stored, "captured": captured,
+        "prior_snapshot": {"state": "verified", "snapshot_commit": "b" * 40,
+                           "manifest": {"records": [
+                               {**identity, "repository_path": f"records/{identity['source_id']}.md"}
+                               for identity in (profile, unchanged, stale, deferred_a, stored)
+                           ]}},
+        "current_snapshot": {
+            "state": "verified", "snapshot_commit": "a" * 40, "manifest": manifest,
+            "manifest_bytes": manifest_bytes,
+            "capture_coverage": validated_transition,
+            "snapshot_packet": {"state": "verified", "snapshot_commit": "a" * 40,
+                                "manifest_sha256": hashlib.sha256(manifest_bytes.encode("utf-8")).hexdigest(),
+                                "capture_coverage": copy.deepcopy(validated_transition)},
+        },
+    }
+
+
+def test_partial_verified_snapshot_reports_disjoint_outcomes_and_only_captured_additions():
+    context = capture_context()
+    current = context["current_snapshot"]
+    current["verified_at"] = "2026-09-04T01:00:00Z"
+    current["coverage_age"] = {
+        "items": [
+            {"identity": context["stale"], "kind": "known-source-change", "observed_at": "2026-09-01T01:00:00Z"},
+            {"identity": context["deferred_a"], "kind": "first-observed", "observed_at": "2026-09-02T01:00:00Z"},
+            {"gap": {"kind": "missing-reference", "from": context["profile"], "reference": "private-missing-name"},
+             "kind": "first-observed", "observed_at": "2026-09-03T01:00:00Z"},
+        ]
+    }
+    included = [personal_record(context[name]["source_id"]) for name in ("captured", "stale", "blocked", "deferred_a")]
+    result = reporting.derive_personal_data_additions(
+        context["prior_snapshot"], current, included,
+        [authorization(included[0])],
+    )
+
+    assert [entry["identity"]["source_id"] for entry in result["personal_data_additions"]] == ["captured"]
+    coverage = result["capture_coverage"]
+    assert coverage["outcome_counts"] == {
+        "captured": 1, "unchanged": 2, "stale-retained": 1, "newly-blocked": 1,
+        "deferred-dependent": 2, "stored-only": 1, "unselected-retained": 0,
+        "owner-removed": 0,
+    }
+    assert coverage["required_reference_gaps"] == 1
+    assert coverage["unknown_identity_reference_gaps"] == 1
+    assert coverage["coverage_complete"] is False
+    assert coverage["age_seconds"]["known_source_change"] == [3 * 24 * 60 * 60]
+    assert coverage["age_seconds"]["first_observed_lower_bound"] == [2 * 24 * 60 * 60, 24 * 60 * 60]
+    assert coverage["age_seconds"]["unknown"] == 2
+    assert "private-missing-name" not in json.dumps(coverage)
+    value = receipt() | result
+    value.update(status="incomplete", current_state_complete=False, counts={"records": 6, "bytes": 50, "changed": 1, "deleted": 0})
+    reporting.validate_receipt(value, "run-1")
+    rendered = reporting.render_block([value])
+    assert "backed-up changed/new 1" in rendered and "stale-retained 1" in rendered
+    assert "unselected-retained 0" in rendered
+    assert "first-observed lower bound" in rendered and "unknown age items: 2" in rendered
+
+
+@pytest.mark.parametrize("mutation", [
+    "wrong-commit", "wrong-manifest", "unvalidated-transition", "unverified-packet",
+    "complete-with-gap", "stripped-manifest-extension",
+])
+def test_coverage_derivation_rejects_unbound_or_unvalidated_snapshot_packet(mutation):
+    context = capture_context()
+    current = copy.deepcopy(context["current_snapshot"])
+    if mutation == "wrong-commit":
+        current["snapshot_packet"]["snapshot_commit"] = "c" * 40
+    elif mutation == "wrong-manifest":
+        current["snapshot_packet"]["manifest_sha256"] = "f" * 64
+    elif mutation == "unverified-packet":
+        current["snapshot_packet"]["state"] = "published"
+    elif mutation == "complete-with-gap":
+        current["manifest"]["capture_coverage"]["coverage_complete"] = True
+        current["capture_coverage"]["coverage_complete"] = True
+        current["snapshot_packet"]["capture_coverage"] = copy.deepcopy(current["capture_coverage"])
+        current["manifest_bytes"] = json.dumps(current["manifest"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        current["snapshot_packet"]["manifest_sha256"] = hashlib.sha256(current["manifest_bytes"].encode("utf-8")).hexdigest()
+    elif mutation == "stripped-manifest-extension":
+        current["manifest"].pop("capture_coverage")
+        current["manifest_bytes"] = json.dumps(current["manifest"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        current["snapshot_packet"]["manifest_sha256"] = hashlib.sha256(current["manifest_bytes"].encode("utf-8")).hexdigest()
+    else:
+        current.pop("capture_coverage")
+        current["snapshot_packet"].pop("capture_coverage")
+
+    with pytest.raises(ValueError, match="snapshot packet|validated capture coverage|invalid capture coverage"):
+        reporting.derive_personal_data_additions(
+            context["prior_snapshot"], current, [], [],
+        )
+
+
+def test_receipt_rejects_fabricated_addition_and_inconsistent_capture_totals():
+    context = capture_context()
+    captured_record = personal_record(context["captured"]["source_id"])
+    result = reporting.derive_personal_data_additions(
+        context["prior_snapshot"], context["current_snapshot"], [captured_record], [authorization(captured_record)]
+    )
+    value = receipt() | result
+    value.update(status="incomplete", current_state_complete=False)
+    stale = personal_record(context["stale"]["source_id"])
+    fabricated = reporting.derive_personal_data_additions(
+        {"state": "verified-empty", "evidence_reference": "checked destination absence"},
+        addition_context(stale), [stale], [authorization(stale)],
+    )["personal_data_additions"]
+    with pytest.raises(ValueError, match="captured outcome"):
+        reporting.validate_receipt(value | {"personal_data_additions": fabricated}, "run-1")
+
+    malformed = copy.deepcopy(value)
+    malformed["capture_coverage"]["outcome_counts"]["captured"] += 1
+    with pytest.raises(ValueError, match="outcome totals"):
+        reporting.validate_receipt(malformed, "run-1")
+
+
+def test_capture_gap_cannot_be_reported_as_verified_no_change():
+    context = capture_context()
+    transition = copy.deepcopy(context["current_snapshot"]["capture_coverage"])
+    transition["outcomes"] = [
+        {"identity": context["profile"], "status": "unchanged"},
+        {"identity": context["blocked"], "status": "newly-blocked"},
+    ]
+    transition["dependent_groups"] = []
+    transition["selected_identities"] = [context["profile"], context["blocked"]]
+    transition["outcome_counts"] = {name: int(name == "unchanged") + int(name == "newly-blocked") for name in (
+        "captured", "unchanged", "stale-retained", "newly-blocked", "deferred-dependent",
+        "stored-only", "unselected-retained", "owner-removed",
+    )}
+    transition["coverage_complete"] = False
+    transition["content_change_required"] = False
+    current = {
+        "state": "verified", "snapshot_commit": "a" * 40,
+        "manifest": {"schema_version": 1, "records": [{**context["profile"], "repository_path": "records/profile.md"}],
+                     "capture_coverage": {"version": 1, "selection_complete": True,
+                                          "selected_identities": transition["selected_identities"],
+                                          "required_reference_gaps": [
+                                              {"kind": "missing-reference", "from": context["profile"], "reference": "still-missing"}
+                                          ],
+                                          "outcomes": transition["outcomes"], "dependent_groups": [],
+                                          "coverage_complete": False}},
+        "capture_coverage": transition,
+    }
+    current["snapshot_packet"] = {"state": "verified", "snapshot_commit": current["snapshot_commit"],
+                                  "manifest_sha256": hashlib.sha256(
+                                      json.dumps(current["manifest"], sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                                  ).hexdigest(),
+                                  "capture_coverage": copy.deepcopy(transition)}
+    current["capture_coverage"]["required_reference_gaps"] = current["manifest"]["capture_coverage"]["required_reference_gaps"]
+    current["snapshot_packet"]["capture_coverage"] = copy.deepcopy(current["capture_coverage"])
+    current["manifest_bytes"] = json.dumps(current["manifest"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    current["snapshot_packet"]["manifest_sha256"] = hashlib.sha256(current["manifest_bytes"].encode("utf-8")).hexdigest()
+    derived = reporting.derive_personal_data_additions(
+        {"state": "verified", "snapshot_commit": "b" * 40, "manifest": {"records": [context["profile"]]}},
+        current, [], [],
+    )
+    value = receipt() | derived
+    value.update(status="verified-no-change", current_state_complete=True)
+    with pytest.raises(ValueError, match="capture coverage"):
+        reporting.validate_receipt(value, "run-1")
+
+
+def test_receipt_retry_is_immutable_and_later_reporting_keeps_old_bytes(tmp_path):
+    first = receipt()
+    source = tmp_path / "pending.json"
+    source.write_text(json.dumps(first), encoding="utf-8")
+    completed = subprocess.run(
+        [sys.executable, str(SCRIPTS / "reporting.py"), str(tmp_path), "--store-receipt", str(source)],
+        capture_output=True, text=True, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert json.loads(completed.stdout)["readback"] == "verified"
+    first_bytes = (tmp_path / "receipts" / "run-1.json").read_bytes()
+    assert reporting.store_receipt(tmp_path, copy.deepcopy(first)) == first_bytes
+    assert (tmp_path / "receipts" / "run-1.json").read_bytes() == first_bytes
+    reporting.process(tmp_path, write=True)
+
+    second = receipt(2)
+    reporting.store_receipt(tmp_path, second)
+    reporting.process(tmp_path, write=True)
+    assert (tmp_path / "receipts" / "run-1.json").read_bytes() == first_bytes
+    with pytest.raises(ValueError, match="same run ID has different bytes"):
+        reporting.store_receipt(tmp_path, first | {"coverage_limits": ["later rewrite"]})
+
+
+def test_exact_retry_of_historical_weekly_receipt_bypasses_new_storage_contract(tmp_path):
+    historical = receipt(mode="weekly")
+    payload = json.dumps(historical, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    directory = tmp_path / "receipts"
+    directory.mkdir()
+    (directory / "run-1.json").write_bytes(payload)
+
+    assert reporting.store_receipt(tmp_path, historical) == payload
+    assert (directory / "run-1.json").read_bytes() == payload
+
+
+def test_pending_weekly_v2_incomplete_receipt_import_copies_validated_bytes_only(tmp_path):
+    fallback = tmp_path / "fallback"
+    destination = tmp_path / "destination"
+    source = fallback / "receipts" / "historical-weekly-v2.json"
+    source.parent.mkdir(parents=True)
+    pending = receipt(mode="weekly") | {
+        "run_id": "historical-weekly-v2",
+        "status": "incomplete",
+        "snapshot_commit": None,
+        "current_state_complete": False,
+        "checks": {"local_snapshot": False, "remote_snapshot": False},
+        "weekly_execution": {
+            "version": 2,
+            "completed_phases": ["run_started", "candidate_inventory"],
+            "last_completed_phase": "candidate_inventory",
+            "first_unfinished_phase": "profile_and_lock",
+            "stop_reason": "unknown",
+            "latest_recovery": "not_attempted",
+            "older_recovery_policy": "unknown",
+            "older_recovery": "unknown",
+            "older_recovery_commit": None,
+        },
+    }
+    payload = json.dumps(pending, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    source.write_bytes(payload)
+
+    with pytest.raises(ValueError, match="version 3"):
+        reporting.store_receipt(destination, pending)
+
+    imported = reporting.store_pending_weekly_receipt(destination, source)
+
+    assert imported == payload
+    assert (destination / "receipts" / source.name).read_bytes() == payload
+    retried = subprocess.run(
+        [sys.executable, str(SCRIPTS / "reporting.py"), str(destination),
+         "--import-pending-weekly-receipt", str(source)],
+        capture_output=True, text=True, check=False,
+    )
+    assert retried.returncode == 0, retried.stderr
+    assert json.loads(retried.stdout)["readback"] == "verified"
+    assert (destination / "receipts" / source.name).read_bytes() == payload
+
+
+def successful_weekly_v2_receipt():
+    value = receipt(mode="weekly")
+    value["checks"].update({
+        "source_scope_selector": True,
+        "source_inventory_complete": True,
+        "source_permissions_complete": True,
+        "source_exact_byte_captures": True,
+        "source_inventory_stable": True,
+        "current_source_coverage": True,
+        "stored_snapshot_hashes": True,
+        "branch_ancestry": True,
+        "remote_commit_tree_manifest": True,
+        "recovery_policy_satisfied": True,
+        "older_recovery_policy_satisfied": True,
+        "full_latest_restore": True,
+    })
+    value["weekly_execution"] = {
+        "version": 2,
+        "completed_phases": list(reporting.WEEKLY_V2_PHASES),
+        "last_completed_phase": "older_snapshot_recovery",
+        "first_unfinished_phase": None,
+        "stop_reason": "none",
+        "latest_recovery": "fresh",
+        "older_recovery_policy": "not_due",
+        "older_recovery": "not_due",
+        "older_recovery_commit": None,
+    }
+    return value
+
+
+def test_pending_weekly_import_accepts_valid_successful_v2_receipt_exactly(tmp_path):
+    fallback = tmp_path / "fallback"
+    destination = tmp_path / "destination"
+    source = fallback / "receipts" / "historical-weekly-v2.json"
+    source.parent.mkdir(parents=True)
+    successful = successful_weekly_v2_receipt() | {"run_id": "historical-weekly-v2"}
+    payload = json.dumps(successful, sort_keys=True, separators=(",", ":"),
+                         ensure_ascii=False).encode("utf-8")
+    source.write_bytes(payload)
+
+    imported = reporting.store_pending_weekly_receipt(destination, source)
+
+    assert imported == payload
+    assert (destination / "receipts" / source.name).read_bytes() == payload
+
+
+@pytest.mark.parametrize(
+    ("field", "replacement"),
+    [
+        ("stop_reason", "provider error: https://user:secret@example.invalid/path"),
+        ("source_access_limits", ["provider error: https://user:secret@example.invalid/path"]),
+    ],
+)
+def test_pending_weekly_v2_import_rejects_unbounded_provider_details(tmp_path, field, replacement):
+    fallback = tmp_path / "fallback"
+    source = fallback / "receipts" / "historical-weekly-v2.json"
+    source.parent.mkdir(parents=True)
+    pending = receipt(mode="weekly") | {
+        "run_id": "historical-weekly-v2",
+        "status": "incomplete",
+        "snapshot_commit": None,
+        "current_state_complete": False,
+        "checks": {"local_snapshot": False, "remote_snapshot": False},
+        "weekly_execution": {
+            "version": 2,
+            "completed_phases": ["run_started", "candidate_inventory"],
+            "last_completed_phase": "candidate_inventory",
+            "first_unfinished_phase": "profile_and_lock",
+            "stop_reason": "unknown",
+            "latest_recovery": "not_attempted",
+            "older_recovery_policy": "unknown",
+            "older_recovery": "unknown",
+            "older_recovery_commit": None,
+        },
+    }
+    if field == "stop_reason":
+        pending["weekly_execution"][field] = replacement
+    else:
+        pending[field] = replacement
+    source.write_text(json.dumps(pending), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="invalid stop reason|bounded diagnostic"):
+        reporting.store_pending_weekly_receipt(tmp_path / "destination", source)
+
+
+def test_pending_weekly_v2_import_rejects_contradictory_recovery_evidence(tmp_path):
+    fallback = tmp_path / "fallback"
+    source = fallback / "receipts" / "historical-weekly-v2.json"
+    source.parent.mkdir(parents=True)
+    pending = receipt(mode="weekly") | {
+        "run_id": "historical-weekly-v2",
+        "status": "incomplete",
+        "snapshot_commit": None,
+        "current_state_complete": False,
+        "checks": {"local_snapshot": False, "remote_snapshot": False},
+        "weekly_execution": {
+            "version": 2,
+            "completed_phases": ["run_started", "older_snapshot_recovery"],
+            "last_completed_phase": "older_snapshot_recovery",
+            "first_unfinished_phase": "profile_and_lock",
+            "stop_reason": "unknown",
+            "latest_recovery": "not_attempted",
+            "older_recovery_policy": "not_due",
+            "older_recovery": "fresh",
+            "older_recovery_commit": None,
+        },
+    }
+    source.write_text(json.dumps(pending), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="inconsistent older recovery"):
+        reporting.store_pending_weekly_receipt(tmp_path / "destination", source)
+
+
+def test_pending_weekly_v2_incomplete_receipt_requires_unfinished_phase(tmp_path):
+    fallback = tmp_path / "fallback"
+    source = fallback / "receipts" / "historical-weekly-v2.json"
+    source.parent.mkdir(parents=True)
+    incomplete = successful_weekly_v2_receipt() | {
+        "run_id": "historical-weekly-v2",
+        "status": "incomplete",
+        "snapshot_commit": None,
+        "current_state_complete": False,
+        "checks": {"local_snapshot": False, "remote_snapshot": False},
+        "weekly_execution": successful_weekly_v2_receipt()["weekly_execution"],
+    }
+    source.write_text(json.dumps(incomplete), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="requires an unfinished phase"):
+        reporting.store_pending_weekly_receipt(tmp_path / "destination", source)
+
+
+def test_pending_weekly_import_rejects_invalid_successful_v2_and_divergent_destination(tmp_path):
+    fallback = tmp_path / "fallback"
+    destination = tmp_path / "destination"
+    source = fallback / "receipts" / "historical-weekly-v2.json"
+    source.parent.mkdir(parents=True)
+    completed = successful_weekly_v2_receipt() | {"run_id": "historical-weekly-v2"}
+    completed["checks"].pop("source_inventory_complete")
+    source.write_text(json.dumps(completed), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="missing source or recovery evidence"):
+        reporting.store_pending_weekly_receipt(destination, source)
+
+    pending = completed | {"status": "incomplete", "current_state_complete": False,
+                           "snapshot_commit": None,
+                           "checks": {"local_snapshot": False, "remote_snapshot": False},
+                           "weekly_execution": completed["weekly_execution"] | {
+                               "completed_phases": ["run_started", "candidate_inventory"],
+                               "last_completed_phase": "candidate_inventory",
+                               "first_unfinished_phase": "profile_and_lock",
+                               "stop_reason": "unknown",
+                               "latest_recovery": "not_attempted",
+                               "older_recovery_policy": "unknown",
+                               "older_recovery": "unknown",
+                               "older_recovery_commit": None,
+                           }}
+    source.write_text(json.dumps(pending), encoding="utf-8")
+    reporting.store_pending_weekly_receipt(destination, source)
+    (destination / "receipts" / source.name).write_bytes(b"different bytes")
+
+    with pytest.raises(ValueError, match="different bytes"):
+        reporting.store_pending_weekly_receipt(destination, source)
+
+
+def test_new_weekly_receipt_accepts_authorized_reuse_without_fresh_restore_claims(tmp_path):
+    value = receipt(mode="weekly")
+    value["checks"] = {
+        "profile_validation": True,
+        "destination_validation": True,
+        "publication_capability": True,
+        "local_snapshot": True,
+        "remote_snapshot": True,
+        "source_scope_selector": True,
+        "source_inventory_complete": True,
+        "source_permissions_complete": True,
+        "source_exact_byte_captures": True,
+        "source_inventory_stable": True,
+        "current_source_coverage": True,
+        "stored_snapshot_hashes": True,
+        "branch_ancestry": True,
+        "remote_commit_tree_manifest": True,
+        "recovery_policy_satisfied": True,
+        "older_recovery_policy_satisfied": True,
+        "manual_verification_reuse": True,
+    }
+    value["reused_manual_verifications"] = [
+        {"id": "manual-check-1", "snapshot_commit": "a" * 40, "verified_on": "2026-11-21"}
+    ]
+    value["weekly_execution"] = {
+        "version": 3,
+        "completed_phases": list(reporting.WEEKLY_PHASES),
+        "last_completed_phase": "older_snapshot_recovery",
+        "first_unfinished_phase": None,
+        "stop_reason": "none",
+        "latest_recovery": "authorized_reuse",
+        "older_recovery_policy": "not_due",
+        "older_recovery": "not_due",
+        "older_recovery_commit": None,
+    }
+
+    payload = reporting.store_receipt(tmp_path, value)
+    assert json.loads(payload)["weekly_execution"]["latest_recovery"] == "authorized_reuse"
+    assert "full_latest_restore" not in json.loads(payload)["checks"]
+
+
+def test_new_weekly_receipts_require_current_execution_and_recovery_evidence(tmp_path):
+    value = receipt(mode="weekly")
+    value["checks"] = {
+        "profile_validation": True,
+        "destination_validation": True,
+        "publication_capability": True,
+        "local_snapshot": True,
+        "remote_snapshot": True,
+        "source_scope_selector": True,
+        "source_inventory_complete": True,
+        "source_permissions_complete": True,
+        "source_exact_byte_captures": True,
+        "source_inventory_stable": True,
+        "current_source_coverage": True,
+        "stored_snapshot_hashes": True,
+        "branch_ancestry": True,
+        "remote_commit_tree_manifest": True,
+        "recovery_policy_satisfied": True,
+        "older_recovery_policy_satisfied": True,
+        "full_latest_restore": True,
+        "full_older_restore": True,
+    }
+    value["weekly_execution"] = {
+        "version": 3,
+        "completed_phases": list(reporting.WEEKLY_PHASES),
+        "last_completed_phase": "older_snapshot_recovery",
+        "first_unfinished_phase": None,
+        "stop_reason": "none",
+        "latest_recovery": "fresh",
+        "older_recovery_policy": "due",
+        "older_recovery": "fresh",
+        "older_recovery_commit": "b" * 40,
+    }
+
+    with pytest.raises(ValueError, match="weekly execution evidence"):
+        reporting.store_receipt(tmp_path, receipt(mode="weekly"))
+
+    payload = reporting.store_receipt(tmp_path, value)
+    stored_path = tmp_path / "receipts" / "run-1.json"
+    assert stored_path.read_bytes() == payload
+
+    incomplete = receipt(2, mode="weekly")
+    incomplete.update(
+        status="incomplete",
+        snapshot_commit=None,
+        current_state_complete=False,
+        checks={"local_snapshot": False, "remote_snapshot": False},
+    )
+    incomplete["weekly_execution"] = {
+        "version": 3,
+        "completed_phases": list(reporting.WEEKLY_PHASES[:5]),
+        "last_completed_phase": "candidate_inventory",
+        "first_unfinished_phase": "eligibility_selection",
+        "stop_reason": "unknown",
+        "latest_recovery": "not_attempted",
+        "older_recovery_policy": "unknown",
+        "older_recovery": "unknown",
+        "older_recovery_commit": None,
+    }
+    reporting.store_receipt(tmp_path, incomplete)
+
+
+def test_failed_weekly_receipt_can_report_storage_failure_after_recovery(tmp_path):
+    value = receipt(mode="weekly") | {"status": "failed", "current_state_complete": False}
+    value["checks"] = {
+        "profile_validation": True,
+        "destination_validation": True,
+        "publication_capability": True,
+        "local_snapshot": True,
+        "remote_snapshot": True,
+        "source_scope_selector": True,
+        "source_inventory_complete": True,
+        "source_permissions_complete": True,
+        "source_exact_byte_captures": True,
+        "source_inventory_stable": True,
+        "current_source_coverage": True,
+        "stored_snapshot_hashes": True,
+        "branch_ancestry": True,
+        "remote_commit_tree_manifest": True,
+        "recovery_policy_satisfied": True,
+        "older_recovery_policy_satisfied": True,
+        "full_latest_restore": True,
+        "full_older_restore": True,
+    }
+    value["weekly_execution"] = {
+        "version": 3,
+        "completed_phases": list(reporting.WEEKLY_PHASES),
+        "last_completed_phase": "older_snapshot_recovery",
+        "first_unfinished_phase": None,
+        "stop_reason": "receipt_storage",
+        "latest_recovery": "fresh",
+        "older_recovery_policy": "due",
+        "older_recovery": "fresh",
+        "older_recovery_commit": "b" * 40,
+    }
+
+    payload = reporting.store_receipt(tmp_path, value)
+
+    stored = json.loads(payload)
+    assert stored["status"] == "failed"
+    assert stored["weekly_execution"]["first_unfinished_phase"] is None
+    assert stored["weekly_execution"]["stop_reason"] == "receipt_storage"
+
+
+@pytest.mark.parametrize(
+    ("field", "replacement", "error"),
+    [
+        ("first_unfinished_phase", "private-record-title", "invalid phase"),
+        ("stop_reason", "https://user:secret@example.invalid/path", "invalid stop reason"),
+        ("older_recovery_policy", "not_due", "older recovery result does not match"),
+        ("latest_recovery", "authorized_reuse", "authorized recovery reuse requires"),
+    ],
+)
+def test_new_weekly_receipts_reject_unproven_or_unbounded_recovery_evidence(
+    field, replacement, error, tmp_path,
+):
+    value = receipt(mode="weekly")
+    value["checks"] = {
+        "profile_validation": True,
+        "destination_validation": True,
+        "publication_capability": True,
+        "local_snapshot": True,
+        "remote_snapshot": True,
+        "source_scope_selector": True,
+        "source_inventory_complete": True,
+        "source_permissions_complete": True,
+        "source_exact_byte_captures": True,
+        "source_inventory_stable": True,
+        "current_source_coverage": True,
+        "stored_snapshot_hashes": True,
+        "branch_ancestry": True,
+        "remote_commit_tree_manifest": True,
+        "recovery_policy_satisfied": True,
+        "older_recovery_policy_satisfied": True,
+        "full_latest_restore": True,
+        "full_older_restore": True,
+    }
+    value["weekly_execution"] = {
+        "version": 3,
+        "completed_phases": list(reporting.WEEKLY_PHASES),
+        "last_completed_phase": "older_snapshot_recovery",
+        "first_unfinished_phase": None,
+        "stop_reason": "none",
+        "latest_recovery": "fresh",
+        "older_recovery_policy": "due",
+        "older_recovery": "fresh",
+        "older_recovery_commit": "b" * 40,
+    }
+    value["weekly_execution"][field] = replacement
+    with pytest.raises(ValueError, match=error):
+        reporting.store_receipt(tmp_path, value)
+
+
+def test_incomplete_receipt_can_record_known_not_due_policy_before_scope(tmp_path):
+    value = receipt(mode="weekly") | {
+        "status": "incomplete", "snapshot_commit": None, "current_state_complete": False,
+        "checks": {"local_snapshot": False, "remote_snapshot": False},
+    }
+    value["weekly_execution"] = {
+        "version": 3,
+        "completed_phases": [
+            "run_started", "profile_validation", "destination_validation",
+            "publication_capability", "older_snapshot_recovery",
+        ],
+        "last_completed_phase": "older_snapshot_recovery",
+        "first_unfinished_phase": "candidate_inventory",
+        "stop_reason": "unknown",
+        "latest_recovery": "not_attempted",
+        "older_recovery_policy": "not_due",
+        "older_recovery": "not_due",
+        "older_recovery_commit": None,
+    }
+
+    payload = reporting.store_receipt(tmp_path, value)
+    assert json.loads(payload)["weekly_execution"]["older_recovery"] == "not_due"
+
+
+def test_due_older_recovery_can_be_unattempted_before_a_target_is_selected(tmp_path):
+    value = receipt(mode="weekly") | {
+        "status": "incomplete", "snapshot_commit": None, "current_state_complete": False,
+        "checks": {"local_snapshot": False, "remote_snapshot": False},
+    }
+    value["weekly_execution"] = {
+        "version": 3,
+        "completed_phases": ["run_started"],
+        "last_completed_phase": "run_started",
+        "first_unfinished_phase": "profile_validation",
+        "stop_reason": "profile_or_authority",
+        "latest_recovery": "not_attempted",
+        "older_recovery_policy": "due",
+        "older_recovery": "not_attempted",
+        "older_recovery_commit": None,
+    }
+
+    payload = reporting.store_receipt(tmp_path, value)
+    assert json.loads(payload)["weekly_execution"]["older_recovery_commit"] is None
+
+
+def test_record_local_gap_can_precede_completed_snapshot_recovery(tmp_path):
+    value = receipt(mode="weekly") | {
+        "status": "incomplete", "snapshot_commit": "a" * 40,
+        "current_state_complete": False,
+        "checks": {"local_snapshot": True, "remote_snapshot": True},
+        "source_access_limits": ["source_permission_denied:" + "record-0123456789abcdef"],
+    }
+    value["weekly_execution"] = {
+        "version": 3,
+        "completed_phases": [
+            "run_started", "profile_validation", "destination_validation",
+            "publication_capability", "candidate_inventory", "eligibility_selection",
+            "source_recheck_and_validation", "content_publication_and_readback",
+            "latest_snapshot_recovery", "older_snapshot_recovery",
+        ],
+        "last_completed_phase": "older_snapshot_recovery",
+        "first_unfinished_phase": "permissions_and_capture",
+        "stop_reason": "permission_or_source_access",
+        "latest_recovery": "fresh",
+        "older_recovery_policy": "due",
+        "older_recovery": "fresh",
+        "older_recovery_commit": "b" * 40,
+    }
+
+    stored = reporting.store_receipt(tmp_path, value)
+    execution = json.loads(stored)["weekly_execution"]
+    assert execution["first_unfinished_phase"] == "permissions_and_capture"
+    assert execution["latest_recovery"] == "fresh"
+    assert execution["older_recovery"] == "fresh"
+
+
+def test_weekly_addition_coverage_limits_map_to_bounded_codes():
+    limits = [
+        "Personal-data additions omitted because the current snapshot is not independently verified.",
+        "Personal-data additions omitted because prior verified snapshot state is unknown.",
+        "Current capture coverage is incomplete because owner-authorized removals were applied.",
+        "Current capture coverage is incomplete because required reference gaps remain.",
+        "Current capture coverage is incomplete because source selection is incomplete.",
+        "Current capture coverage is incomplete because selected records remain stale, blocked, or deferred.",
+    ]
+
+    assert reporting.weekly_coverage_codes(limits) == [
+        "personal_data_additions_unverified", "prior_snapshot_unknown", "owner_authorized_removals",
+        "required_reference_gap", "source_selection_incomplete", "current_source_coverage_incomplete",
+    ]
+    with pytest.raises(ValueError, match="no bounded weekly code"):
+        reporting.weekly_coverage_codes(["unrecognized provider text"])
+
+
+def test_additions_cli_returns_bounded_weekly_codes_for_unverified_snapshot(tmp_path):
+    input_path = tmp_path / "additions.json"
+    input_path.write_text(json.dumps({
+        "prior_snapshot": {"state": "unknown"},
+        "current_snapshot": {"state": "unverified"},
+        "included_records": [],
+        "authorization_results": [],
+    }), encoding="utf-8")
+
+    completed = subprocess.run(
+        [sys.executable, str(SCRIPTS / "reporting.py"), "--derive-additions",
+         str(input_path), "--weekly-diagnostic-codes"],
+        capture_output=True, text=True, check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    output = json.loads(completed.stdout)
+    assert output["weekly_coverage_codes"] == ["personal_data_additions_unverified"]
+    assert "Personal-data additions omitted because the current snapshot is not independently verified." in output["coverage_limits"]
+
+
+def test_checkpoint_persistence_failure_has_a_bounded_weekly_diagnostic(tmp_path):
+    value = receipt(mode="weekly") | {
+        "status": "incomplete", "snapshot_commit": None, "current_state_complete": False,
+        "checks": {"local_snapshot": False, "remote_snapshot": False},
+        "coverage_limits": ["checkpoint_persistence_unconfirmed"],
+    }
+    value["weekly_execution"] = {
+        "version": 3,
+        "completed_phases": ["run_started"],
+        "last_completed_phase": "run_started",
+        "first_unfinished_phase": "profile_validation",
+        "stop_reason": "unknown",
+        "latest_recovery": "not_attempted",
+        "older_recovery_policy": "unknown",
+        "older_recovery": "unknown",
+        "older_recovery_commit": None,
+    }
+
+    payload = reporting.store_receipt(tmp_path, value)
+    assert json.loads(payload)["coverage_limits"] == ["checkpoint_persistence_unconfirmed"]
+
+
+def test_weekly_execution_v3_records_profile_and_publication_gate_separately(tmp_path):
+    value = receipt(mode="weekly") | {
+        "run_id": "weekly-v3-inventory-only",
+        "status": "incomplete",
+        "snapshot_commit": None,
+        "current_state_complete": False,
+        "checks": {"local_snapshot": False, "remote_snapshot": False},
+        "coverage_limits": ["eligibility_incomplete"],
+    }
+    value["weekly_execution"] = {
+        "version": 3,
+        "completed_phases": [
+            "run_started", "profile_validation", "destination_validation",
+            "publication_capability", "candidate_inventory",
+        ],
+        "last_completed_phase": "candidate_inventory",
+        "first_unfinished_phase": "eligibility_selection",
+        "stop_reason": "unknown",
+        "latest_recovery": "not_attempted",
+        "older_recovery_policy": "unknown",
+        "older_recovery": "unknown",
+        "older_recovery_commit": None,
+    }
+
+    stored = reporting.store_receipt(tmp_path, value)
+
+    result = json.loads(stored)
+    assert result["weekly_execution"]["version"] == 3
+    assert result["weekly_execution"]["first_unfinished_phase"] == "eligibility_selection"
+    assert "profile_validation" in result["weekly_execution"]["completed_phases"]
+    assert "publication_capability" in result["weekly_execution"]["completed_phases"]
+
+
+def test_historical_weekly_v2_receipt_remains_readable_without_rewrite(tmp_path):
+    value = receipt(mode="weekly") | {
+        "run_id": "historical-weekly-v2",
+        "status": "incomplete",
+        "snapshot_commit": None,
+        "current_state_complete": False,
+        "checks": {"local_snapshot": False, "remote_snapshot": False},
+        "weekly_execution": {
+            "version": 2,
+            "completed_phases": ["run_started", "candidate_inventory"],
+            "last_completed_phase": "candidate_inventory",
+            "first_unfinished_phase": "profile_and_lock",
+            "stop_reason": "unknown",
+            "latest_recovery": "not_attempted",
+            "older_recovery_policy": "unknown",
+            "older_recovery": "unknown",
+            "older_recovery_commit": None,
+        },
+    }
+    path = tmp_path / "receipts" / "historical-weekly-v2.json"
+    path.parent.mkdir(parents=True)
+    original = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    path.write_bytes(original)
+
+    loaded = reporting.load_receipts(tmp_path)
+
+    assert loaded == [value]
+    assert path.read_bytes() == original
+
+
+def test_manual_reuse_is_bound_to_each_recovered_snapshot_commit(tmp_path):
+    value = receipt(mode="weekly")
+    value["checks"].update({
+        "source_scope_selector": True, "source_inventory_complete": True,
+        "source_permissions_complete": True, "source_exact_byte_captures": True,
+        "source_inventory_stable": True, "current_source_coverage": True,
+        "stored_snapshot_hashes": True, "branch_ancestry": True,
+        "remote_commit_tree_manifest": True, "recovery_policy_satisfied": True,
+        "older_recovery_policy_satisfied": True, "manual_verification_reuse": True,
+    })
+    value["weekly_execution"] = {
+        "version": 3,
+        "completed_phases": list(reporting.WEEKLY_PHASES),
+        "last_completed_phase": "older_snapshot_recovery",
+        "first_unfinished_phase": None, "stop_reason": "none",
+        "latest_recovery": "authorized_reuse", "older_recovery_policy": "due",
+        "older_recovery": "authorized_reuse", "older_recovery_commit": "b" * 40,
+    }
+    value["reused_manual_verifications"] = [
+        {"id": "manual-check-1", "snapshot_commit": "a" * 40, "verified_on": "2026-11-21"},
+        {"id": "manual-check-1", "snapshot_commit": "b" * 40, "verified_on": "2026-11-21"},
+    ]
+    assert reporting.store_receipt(tmp_path, value)
+
+    mismatch = copy.deepcopy(value)
+    mismatch["reused_manual_verifications"][1]["snapshot_commit"] = "c" * 40
+    mismatch["run_id"] = "run-2"
+    with pytest.raises(ValueError, match="must match recovered snapshots"):
+        reporting.store_receipt(tmp_path, mismatch)
+
+
+@pytest.mark.parametrize("value", [
+    "provider_error:https://private.example.invalid/path?X-Amz-Signature=secret",
+    "source_access:records/private-title.md",
+    "authorization:Bearer private-token",
+])
+def test_new_weekly_diagnostics_reject_provider_metadata_and_source_details(value, tmp_path):
+    receipt_value = receipt(mode="weekly")
+    receipt_value.update(
+        status="incomplete", snapshot_commit=None, current_state_complete=False,
+        checks={"local_snapshot": False, "remote_snapshot": False},
+    )
+    receipt_value["unrecoverable_gaps"] = [value]
+    receipt_value["weekly_execution"] = {
+        "version": 3,
+        "completed_phases": list(reporting.WEEKLY_PHASES[:7]) + ["older_snapshot_recovery"],
+        "last_completed_phase": "older_snapshot_recovery",
+        "first_unfinished_phase": "source_recheck_and_validation",
+        "stop_reason": "permission_or_source_access", "latest_recovery": "not_attempted",
+        "older_recovery_policy": "not_due", "older_recovery": "not_due",
+        "older_recovery_commit": None,
+    }
+    with pytest.raises(ValueError, match="bounded diagnostic code"):
+        reporting.store_receipt(tmp_path, receipt_value)
+
+
+def test_reporting_readback_error_does_not_erase_verified_content_receipt(tmp_path):
+    value = receipt()
+    reporting.store_receipt(tmp_path, value)
+    reporting.process(tmp_path, write=True)
+    (tmp_path / "README.md").write_text("stale reporting block", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="README status block is missing or stale"):
+        reporting.process(tmp_path)
+
+    assert reporting.load_receipts(tmp_path)[0]["snapshot_commit"] == value["snapshot_commit"]
+
+
+def test_weekly_checkpoints_are_atomic_bounded_progress_separate_from_receipts(tmp_path):
+    first = {
+        "version": 3, "run_id": "weekly-attempt-1",
+        "last_completed_phase": "latest_snapshot_recovery",
+        "completed_phases": [
+            "run_started", "profile_validation", "destination_validation",
+            "publication_capability", "candidate_inventory",
+            "source_recheck_and_validation", "latest_snapshot_recovery",
+        ],
+        "observed_branch_head": "a" * 40,
+        "recorded_at": "2026-11-22T17:00:00Z",
+    }
+    payload = reporting.store_weekly_checkpoint(tmp_path, first)
+    checkpoint = tmp_path / "checkpoints" / "weekly-attempt-1.json"
+    assert checkpoint.read_bytes() == payload
+    first_receipt = receipt(mode="weekly") | {"run_id": "weekly-attempt-1"}
+    first_receipt["status"] = "incomplete"
+    first_receipt["current_state_complete"] = False
+    first_receipt["snapshot_commit"] = None
+    first_receipt["checks"] = {"local_snapshot": False, "remote_snapshot": False}
+    first_receipt["weekly_execution"] = {
+        "version": 3,
+        "completed_phases": first["completed_phases"],
+        "last_completed_phase": "latest_snapshot_recovery",
+        "first_unfinished_phase": "eligibility_selection", "stop_reason": "unknown",
+        "latest_recovery": "fresh", "older_recovery_policy": "unknown",
+        "older_recovery": "unknown", "older_recovery_commit": None,
+    }
+    finalized = reporting.store_receipt(tmp_path, first_receipt)
+
+    advanced = first | {
+        "last_completed_phase": "older_snapshot_recovery",
+        "completed_phases": first["completed_phases"] + ["older_snapshot_recovery"],
+        "recorded_at": "2026-11-22T17:01:00Z",
+    }
+    reporting.store_weekly_checkpoint(tmp_path, advanced)
+    assert checkpoint.read_bytes() != payload
+    assert (tmp_path / "receipts" / "weekly-attempt-1.json").read_bytes() == finalized
+
+    new_run = advanced | {
+        "run_id": "weekly-attempt-2", "last_completed_phase": "run_started",
+        "completed_phases": ["run_started"], "recorded_at": "2026-11-22T17:02:00Z",
+    }
+    reporting.store_weekly_checkpoint(tmp_path, new_run)
+    assert json.loads(checkpoint.read_text(encoding="utf-8"))["run_id"] == "weekly-attempt-1"
+    assert json.loads((tmp_path / "checkpoints" / "weekly-attempt-2.json").read_text())[
+        "last_completed_phase"
+    ] == "run_started"
+
+
+def test_weekly_checkpoint_rejects_unbounded_data_and_regression(tmp_path):
+    value = {
+        "version": 3, "run_id": "weekly-attempt",
+        "last_completed_phase": "source_recheck_and_validation",
+        "completed_phases": ["run_started", "profile_validation", "candidate_inventory",
+                             "eligibility_selection", "source_recheck_and_validation"],
+        "observed_branch_head": "a" * 40,
+        "recorded_at": "2026-11-22T17:00:00Z",
+    }
+    reporting.store_weekly_checkpoint(tmp_path, value)
+    with pytest.raises(ValueError, match="cannot discard completed phases"):
+        reporting.store_weekly_checkpoint(tmp_path, value | {
+            "last_completed_phase": "candidate_inventory",
+            "completed_phases": ["run_started", "profile_validation", "candidate_inventory"],
+        })
+    with pytest.raises(ValueError, match="completed_phases are invalid"):
+        reporting.store_weekly_checkpoint(tmp_path, value | {
+            "completed_phases": value["completed_phases"] + ["private source title"],
+        })
+
+
+def test_weekly_checkpoint_cli_persists_to_fallback_and_confirms_readback(tmp_path):
+    input_path = tmp_path / "checkpoint.json"
+    input_path.write_text(json.dumps({
+        "version": 3, "run_id": "weekly-cli-attempt",
+        "last_completed_phase": "profile_validation",
+        "completed_phases": ["run_started", "profile_validation"],
+        "observed_branch_head": "a" * 40,
+        "recorded_at": "2026-11-22T17:00:00Z",
+    }), encoding="utf-8")
+    completed = subprocess.run(
+        [sys.executable, str(SCRIPTS / "reporting.py"), str(tmp_path / "fallback"),
+         "--store-weekly-checkpoint", str(input_path)],
+        capture_output=True, text=True, check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert json.loads(completed.stdout)["readback"] == "verified"
+    saved = tmp_path / "fallback" / "checkpoints" / "weekly-cli-attempt.json"
+    assert json.loads(saved.read_text(encoding="utf-8"))["run_id"] == "weekly-cli-attempt"
+
+
+def older_drill_receipt():
+    value = successful_weekly_v2_receipt()
+    value["checks"]["full_older_restore"] = True
+    value["weekly_execution"].update(
+        version=3,
+        completed_phases=list(reporting.WEEKLY_PHASES),
+        older_recovery_policy="due",
+        older_recovery="fresh",
+        older_recovery_commit="b" * 40,
+    )
+    return value
+
+
+def resolve_older_drill(tmp_path, *, started_at="2026-09-08T01:01:00Z", **overrides):
+    packet = {
+        "policy": {
+            "version": 1,
+            "interval_days": 7,
+            "first_due_at": "2026-09-03T00:00:00Z",
+            "minimum_snapshot_age_days": 1,
+            "allow_authorized_reuse": False,
+        },
+        "started_at": started_at,
+        "history_complete": True,
+        "receipts": [older_drill_receipt()],
+        "latest_snapshot_commit": "a" * 40,
+        "snapshots_complete": True,
+        "snapshots": [
+            {"commit": "a" * 40, "committed_at": "2026-09-07T00:00:00Z"},
+            {"commit": "b" * 40, "committed_at": "2026-09-06T00:00:00Z"},
+            {"commit": "c" * 40, "committed_at": "2026-09-05T00:00:00Z"},
+        ],
+    } | overrides
+    path = tmp_path / "older-drill.json"
+    path.write_text(json.dumps(packet), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS / "resolve_older_drill.py"), str(path)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def test_older_drill_resolves_utc_boundary_and_selects_earlier_snapshot(tmp_path):
+    before = resolve_older_drill(tmp_path, started_at="2026-09-07T21:00:59-04:00")
+    assert before["decision"]["policy"] == "not_due"
+    assert before["target_commit"] is None
+
+    due = resolve_older_drill(tmp_path)
+    assert due["decision"]["policy"] == "due"
+    assert due["decision"]["due_at"] == "2026-09-08T01:01:00Z"
+    assert due["decision"]["prior_drill"]["run_id"] == "run-1"
+    assert due["target_commit"] == "b" * 40
+
+
+def test_older_drill_unknown_and_missing_target_are_distinct(tmp_path):
+    assert resolve_older_drill(tmp_path, policy=None)["decision"]["basis"] == "missing_policy"
+    unknown = resolve_older_drill(tmp_path, history_complete=False)
+    assert unknown["decision"]["policy"] == "unknown"
+    assert unknown["decision"]["basis"] == "history_unconfirmed"
+    no_target = resolve_older_drill(tmp_path, snapshots=[])
+    assert no_target["decision"]["policy"] == "due"
+    assert no_target["target_status"] == "no_eligible_snapshot"
+    partial = resolve_older_drill(tmp_path, snapshots_complete=False)
+    assert partial["target_status"] == "history_unconfirmed"
+
+
+def test_older_drill_deduplicates_receipts_but_rejects_conflicting_copies(tmp_path):
+    drill = older_drill_receipt()
+    same = resolve_older_drill(tmp_path, receipts=[drill, copy.deepcopy(drill)])
+    assert same["decision"]["policy"] == "due"
+    conflicting = drill | {"ended_at": "2026-09-01T02:00:00Z"}
+    result = resolve_older_drill(tmp_path, receipts=[drill, conflicting])
+    assert result["decision"]["basis"] == "history_unconfirmed"
+    assert result["target_commit"] is None
+
+
+def test_older_drill_counts_only_completed_drills_allowed_by_policy(tmp_path):
+    latest_only = successful_weekly_v2_receipt() | {"run_id": "latest-only"}
+    latest_only["weekly_execution"].update(
+        version=3, completed_phases=list(reporting.WEEKLY_PHASES),
+    )
+    reused = older_drill_receipt() | {"run_id": "older-reuse"}
+    reused["weekly_execution"]["older_recovery"] = "authorized_reuse"
+    del reused["checks"]["full_older_restore"]
+    reused["checks"]["manual_verification_reuse"] = True
+    reused["reused_manual_verifications"] = [
+        {"id": "approved-binary", "snapshot_commit": "b" * 40, "verified_on": "2026-09-01"},
+    ]
+    skipped = resolve_older_drill(tmp_path, receipts=[latest_only, reused])
+    assert skipped["decision"]["basis"] == "first_drill"
+    assert skipped["decision"]["due_at"] == "2026-09-03T00:00:00Z"
+    approved = resolve_older_drill(
+        tmp_path, receipts=[latest_only, reused],
+        policy={"version": 1, "interval_days": 14, "first_due_at": "2026-09-03T00:00:00Z",
+                "minimum_snapshot_age_days": 1, "allow_authorized_reuse": True},
+    )
+    assert approved["decision"]["policy"] == "not_due"
+    assert approved["decision"]["prior_drill"]["result"] == "authorized_reuse"
+    assert approved["decision"]["due_at"] == "2026-09-15T01:01:00Z"
+
+
+def test_new_weekly_receipt_validates_older_drill_decision(tmp_path):
+    value = older_drill_receipt()
+    value["started_at"] = "2026-09-08T01:01:00Z"
+    value["ended_at"] = "2026-09-08T01:02:00Z"
+    value["older_drill_decision"] = resolve_older_drill(tmp_path)["decision"]
+    reporting.validate_new_weekly_receipt(value)
+
+    value["older_drill_decision"]["due_at"] = "2026-09-09T01:01:00Z"
+    with pytest.raises(ValueError, match="conflicts with its due time"):
+        reporting.validate_new_weekly_receipt(value)
+
+
+class WeeklyBroker:
+    def __init__(self, root, mode="dry-run"):
+        self.root = root
+        self.current = self.call("--start", "test-weekly-run", "--mode", mode)
+
+    def call(self, *args, allow_error=False):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPTS / "weekly_runner.py"), str(self.root), *args],
+            capture_output=True, check=False,
+        )
+        if allow_error:
+            return result
+        assert result.returncode == 0, result.stderr.decode()
+        return json.loads(result.stdout)
+
+    def submit(self, expected, evidence=None, *, outcome="complete", allow_error=False,
+               checkpoint_readback=True):
+        assert self.current["request"]["action"] == expected
+        path = self.root / "broker-result.json"
+        path.write_text(json.dumps({
+            "action": expected, "run_id": self.current["run_id"],
+            "sequence": self.current["sequence"], "outcome": outcome,
+            "evidence": evidence or {}, "checkpoint_readback": checkpoint_readback,
+        }), encoding="utf-8")
+        result = self.call("--submit", str(path), allow_error=allow_error)
+        if not allow_error:
+            self.current = result
+        return result
+
+
+RUNNER_DESTINATION = {"repository": "fixture/backup", "branch": "main"}
+RUNNER_HEAD = "a" * 40
+
+
+def bootstrap_runner(tmp_path, mode="dry-run", *, capable=True, reuse=False):
+    broker = WeeklyBroker(tmp_path / "run", mode)
+    stage = tmp_path / "snapshot"
+    manifest = snapshot(stage)
+    reporting.process(stage, write=True)
+    ids = [{key: record[key] for key in reporting.SOURCE_IDENTITY} for record in manifest["records"]]
+    if reuse:
+        binary = manifest["records"][1]
+        approval = reuse_approval(binary)
+    broker.submit("profile_validation", {
+        "profile_identity": ids[0], "destination": RUNNER_DESTINATION,
+        "older_snapshot_recovery": {
+            "version": 1, "interval_days": 7, "first_due_at": "2000-01-01T00:00:00Z" if reuse else "2099-01-01T00:00:00Z",
+            "minimum_snapshot_age_days": 1, "allow_authorized_reuse": False,
+        },
+    })
+    broker.submit("destination_validation", {
+        "private_and_pinned": True, "head": RUNNER_HEAD,
+        "destination": RUNNER_DESTINATION, "indexed_identities": ids,
+        "manual_remote_verifications": [approval] if reuse else [],
+    })
+    assert broker.current["request"]["allow_probe"] is (mode == "publish")
+    broker.submit("publication_capability", {
+        "conditional_non_forced": True, "head": RUNNER_HEAD, "probe_writes": False,
+    }, outcome="complete" if capable else "blocked")
+    packet = {
+        "schema_version": 1, "profile": ids[0], "canonical_records": [],
+        "canonical_mentions": [], "excluded": [], "candidates": ids,
+        "candidate_enumeration": {"complete": True, "gaps": []},
+        "user_designations": [
+            item | {"designation_reference": "approved-support"} for item in ids[1:]
+        ],
+    }
+    return broker, stage, ids, packet
+
+
+def runner_receipt_draft():
+    value = successful_weekly_v2_receipt()
+    value["checks"].pop("full_older_restore", None)
+    value["checks"]["full_latest_restore"] = True
+    # Use the run start instant to avoid depending on wall-clock normalization.
+    value["ended_at"] = "2098-01-01T00:00:00Z"
+    return value
+
+
+def finish_runner_recovery(broker, stage):
+    broker.submit("latest_snapshot_recovery", {
+        "commit": RUNNER_HEAD, "result": "fresh",
+        "mappings_verified": True, "snapshot_root": str(stage),
+    })
+    broker.submit("older_policy", {"history_complete": True, "receipts": []})
+
+
+def test_weekly_runner_routes_scope_staging_recovery_and_receipt_without_writes(tmp_path):
+    broker, stage, ids, packet = bootstrap_runner(tmp_path)
+    skipped = broker.current["request"]["action"]
+    assert skipped == "candidate_inventory"
+    response = broker.root / "early.json"
+    response.write_text(json.dumps({
+        "action": "finalize_receipt", "run_id": broker.current["run_id"],
+        "sequence": broker.current["sequence"], "outcome": "complete",
+        "evidence": runner_receipt_draft(),
+    }), encoding="utf-8")
+    assert broker.call("--submit", str(response), allow_error=True).returncode == 2
+    assert broker.call() == broker.current
+
+    broker.submit("candidate_inventory", {"scope_packet": packet})
+    assert broker.current["checkpoint"]["completed_phases"][-2:] == [
+        "candidate_inventory", "eligibility_selection",
+    ]
+    assert len(broker.current["request"]["selection"]["selected"]) == 3
+    dispositions = [{"identity": item, "status": "unchanged"} for item in ids]
+    broker.submit("permissions_and_capture", {"dispositions": dispositions},
+                  checkpoint_readback=False)
+    broker.submit("source_recheck_and_validation", {
+        "expected_head": RUNNER_HEAD, "rechecked": True, "snapshot_root": str(stage),
+        "content_change": False,
+    })
+    assert broker.current["request"]["allow_git_write"] is False
+    broker.submit("content_publication_and_readback", {"commit": RUNNER_HEAD, "matched": True})
+    finish_runner_recovery(broker, stage)
+    broker.submit("finalize_receipt", runner_receipt_draft())
+    request = broker.current["request"]
+    assert request["receipt"]["status"] == "verified-no-change"
+    assert request["receipt"]["weekly_execution"]["older_recovery"] == "not_due"
+    assert request["receipt"]["coverage_limits"] == ["checkpoint_persistence_unconfirmed"]
+    assert request["allow_git_write"] is False
+    exact = broker.call("--receipt-bytes", allow_error=True)
+    assert hashlib.sha256(exact.stdout).hexdigest() == request["receipt_sha256"]
+    assert broker.submit("fallback_readback", {"receipt_sha256": "wrong"}, allow_error=True).returncode == 2
+    broker.submit("fallback_readback", {"receipt_sha256": request["receipt_sha256"]})
+    assert broker.current["request"] == {
+        "action": "done", "fallback_readback": True, "github_readback": None,
+        "publication_record_readback": None, "audit_status": "verified-no-change",
+        "receipt_persisted": True, "status": "verified-no-change",
+    }
+
+
+def test_weekly_runner_retains_partial_scope_and_continues_without_publication(tmp_path):
+    broker, stage, ids, packet = bootstrap_runner(tmp_path, "publish", capable=False)
+    # Incomplete enumeration leaves old records unresolved, even if a subset matched.
+    packet["candidate_enumeration"] = {
+        "complete": False, "gaps": [{"boundary": "root", "reason": "pagination-incomplete"}],
+    }
+    packet["user_designations"].pop()
+    broker.submit("candidate_inventory", {"scope_packet": packet})
+    assert broker.current["request"]["selection"]["complete"] is False
+    wrong = [{"identity": item, "status": "unchanged"} for item in ids[:2]]
+    wrong += [{"identity": ids[2], "status": "retained-out-of-scope"}]
+    assert broker.submit("permissions_and_capture", {"dispositions": wrong},
+                         allow_error=True).returncode == 2
+    wrong[-1]["status"] = "unresolved"
+    broker.submit("permissions_and_capture", {"dispositions": wrong})
+    broker.submit("source_recheck_and_validation", {
+        "expected_head": RUNNER_HEAD, "rechecked": True, "snapshot_root": str(stage),
+        "content_change": False,
+    })
+    broker.submit("content_publication_and_readback", {"commit": RUNNER_HEAD, "matched": True})
+    finish_runner_recovery(broker, stage)
+    draft = runner_receipt_draft()
+    draft["checks"]["publication_capability"] = False
+    broker.submit("finalize_receipt", draft)
+    request = broker.current["request"]
+    execution = request["receipt"]["weekly_execution"]
+    assert request["receipt"]["status"] == "incomplete"
+    assert execution["first_unfinished_phase"] == "publication_capability"
+    assert execution["latest_recovery"] == "fresh"
+    assert execution["older_recovery"] == "not_due"
+    broker.submit("fallback_readback", {"receipt_sha256": request["receipt_sha256"]})
+    assert broker.current["request"]["action"] == "done"
+
+
+def test_weekly_runner_preserves_checkpoint_after_invalid_selector_and_attempts_recovery(tmp_path):
+    broker, stage, _, packet = bootstrap_runner(tmp_path)
+    broker.submit("candidate_inventory", {"scope_packet": packet | {"schema_version": 2}})
+    assert "eligibility_selection" not in broker.current["checkpoint"]["completed_phases"]
+    assert broker.call() == broker.current
+
+    finish_runner_recovery(broker, stage)
+    broker.submit("finalize_receipt", runner_receipt_draft())
+    assert broker.current["request"]["receipt"]["status"] == "incomplete"
+    broker.submit("fallback_readback", outcome="blocked")
+    assert broker.current["request"]["status"] == "failed"
+    assert broker.current["request"]["reason"] == "receipt_storage"
+
+
+def test_weekly_runner_conditional_receipt_publication_and_exact_retry(tmp_path):
+    broker, stage, ids, packet = bootstrap_runner(tmp_path, "publish")
+    broker.submit("candidate_inventory", {"scope_packet": packet})
+    broker.submit("permissions_and_capture", {
+        "dispositions": [{"identity": item, "status": "unchanged"} for item in ids],
+    })
+    assert broker.call("--submit", str(broker.root / "broker-result.json")) == broker.current
+    broker.submit("source_recheck_and_validation", {
+        "expected_head": RUNNER_HEAD, "rechecked": True, "snapshot_root": str(stage),
+        "content_change": False,
+    })
+    assert broker.current["request"]["allow_git_write"] is False
+    broker.submit("content_publication_and_readback", {"commit": RUNNER_HEAD, "matched": True})
+    finish_runner_recovery(broker, stage)
+    broker.submit("finalize_receipt", runner_receipt_draft())
+    broker.submit("fallback_readback", outcome="blocked")
+    request = broker.current["request"]
+    assert request["allow_git_write"] is True
+    assert request["expected_head"] == RUNNER_HEAD
+    evidence = {
+        "receipt_sha256": request["receipt_sha256"], "reporting_commit": "c" * 40,
+        "readme_sha256": "d" * 64, "readback_reference": "synthetic-github-read",
+        "content_and_readme_verified": True,
+    }
+    wrong = broker.submit("github_readback", evidence | {"parent": "b" * 40}, allow_error=True)
+    assert wrong.returncode == 2
+    assert broker.call() == broker.current
+    broker.submit("github_readback", evidence | {"parent": RUNNER_HEAD})
+    record = broker.current["request"]
+    assert record["record"]["operational_commit"] == "c" * 40
+    broker.submit("publication_record_readback", {"record_sha256": record["record_sha256"]})
+    assert broker.current["request"]["receipt_persisted"] is True
+    assert broker.current["request"]["status"] == "verified-no-change"
+
+
+def reuse_approval(binary):
+    fields = (*reporting.SOURCE_IDENTITY, "repository_path", "sha256", "byte_size")
+    return {key: binary[key] for key in fields} | {
+        "id": "approved-binary", "basis": "user-reported-github-raw-download",
+        "reuse_policy": "until-identity-version-or-content-changes", "revoked": False,
+        "destination": RUNNER_DESTINATION, "remote_blob_id": "e" * 40,
+        "verified_by": "fixture owner", "evidence_reference": "fixture-readback",
+        "verified_on": "2000-01-01",
+    }
+
+
+@pytest.mark.parametrize("branch_race", [True, False])
+def test_weekly_runner_reports_incomplete_delivery_separately_from_local_receipt(tmp_path, branch_race):
+    broker, stage, ids, packet = bootstrap_runner(tmp_path, "publish")
+    broker.submit("candidate_inventory", {"scope_packet": packet})
+    broker.submit("permissions_and_capture", {
+        "dispositions": [{"identity": item, "status": "unchanged"} for item in ids],
+    })
+    broker.submit("source_recheck_and_validation", {
+        "expected_head": RUNNER_HEAD, "rechecked": True, "snapshot_root": str(stage),
+        "content_change": False,
+    })
+    if branch_race:
+        path = broker.root / "stale.json"
+        path.write_text(json.dumps({
+            "action": "content_publication_and_readback", "run_id": broker.current["run_id"],
+            "sequence": broker.current["sequence"], "outcome": "blocked", "reason": "branch_race",
+        }), encoding="utf-8")
+        broker.current = broker.call("--submit", str(path))
+    else:
+        broker.submit("content_publication_and_readback", {"commit": RUNNER_HEAD, "matched": True})
+    finish_runner_recovery(broker, stage)
+    broker.submit("finalize_receipt", runner_receipt_draft())
+    broker.submit("fallback_readback", {"receipt_sha256": broker.current["request"]["receipt_sha256"]})
+    if not branch_race:
+        broker.submit("github_readback", outcome="blocked")
+    result = broker.current["request"]
+    assert result["action"] == "done"
+    assert result["receipt_persisted"] is True
+    assert result["status"] == "incomplete"
+    assert result["reason"] == "publication_pending"
+    assert result["audit_status"] == ("incomplete" if branch_race else "verified-no-change")
+
+
+def test_weekly_runner_preserves_older_reuse_evidence_when_latest_drill_is_blocked(tmp_path):
+    broker, stage, ids, packet = bootstrap_runner(tmp_path, reuse=True)
+    binary = json.loads((stage / "backup-index.json").read_bytes())["records"][1]
+    broker.submit("candidate_inventory", {"scope_packet": packet})
+    broker.submit("permissions_and_capture", {
+        "dispositions": [
+            {"identity": item, "status": "unchanged", "source_evidence": binary if item == ids[1] else None}
+            for item in ids
+        ],
+    })
+    broker.submit("source_recheck_and_validation", {
+        "expected_head": RUNNER_HEAD, "rechecked": True, "snapshot_root": str(stage),
+        "content_change": False,
+    })
+    broker.submit("content_publication_and_readback", {"commit": RUNNER_HEAD, "matched": True})
+    broker.submit("latest_snapshot_recovery", outcome="blocked")
+    broker.submit("older_policy", {"history_complete": True, "receipts": []})
+    older = "b" * 40
+    broker.submit("older_target_history", {
+        "snapshots_complete": True, "snapshots": [{"commit": older, "committed_at": "2000-01-01T00:00:00Z"}],
+    })
+    entry = reuse_approval(binary)
+    packet = {
+        "commit": older, "result": "authorized_reuse",
+        "mappings_verified": True, "snapshot_root": str(stage),
+        "reuse_packets": [{
+            "entry": entry, "snapshot_commit": older, "record": binary,
+            "remote_blob_id": entry["remote_blob_id"],
+        }],
+    }
+    rejected = copy.deepcopy(packet)
+    rejected["reuse_packets"][0]["entry"]["id"] = "not-pinned-in-approvals"
+    assert broker.submit("older_snapshot_recovery", rejected, allow_error=True).returncode == 2
+    broker.submit("older_snapshot_recovery", packet)
+    draft = runner_receipt_draft()
+    draft["checks"].update(local_snapshot=False, remote_snapshot=False)
+    broker.submit("finalize_receipt", draft)
+    result = broker.current["request"]
+    assert result["receipt"]["status"] == "incomplete"
+    assert result["receipt"]["weekly_execution"]["latest_recovery"] == "incomplete"
+    assert result["receipt"]["weekly_execution"]["older_recovery"] == "authorized_reuse"
+    payload = reporting.store_receipt(tmp_path / "fallback", result["receipt"])
+    broker.submit("fallback_readback", {"receipt_sha256": hashlib.sha256(payload).hexdigest()})
+    assert broker.current["request"]["status"] == "incomplete"
+
+
+@pytest.mark.parametrize("mode", ["dry-run", "publish"])
+def test_weekly_runner_gates_independent_repair_and_preserves_denied_bytes(tmp_path, mode):
+    spec = importlib.util.spec_from_file_location(
+        "coverage_fixture", Path(__file__).with_name("test_record_backup_capture_coverage.py"),
+    )
+    fixture = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fixture)
+    profile = fixture.PROFILE | {"_test_bytes": fixture.PROFILE_BYTES}
+    old = fixture.record("denied", "records/denied.md", b"prior", version=7) | {"_test_bytes": b"prior"}
+    new = fixture.record("added", "records/added.md", b"new", version=2) | {"_test_bytes": b"new"}
+    denied_update = fixture.record("denied", "records/denied.md", b"blocked", version=8) | {
+        "_test_bytes": b"blocked",
+    }
+    ids = [fixture.identity(record) for record in (profile, old, new)]
+    denied = fixture.action(old, "stale-retained", permission="denied", reason="permission-denied") | {
+        "observed_source_version": 7,
+    }
+    actions = [fixture.profile_action(), denied, fixture.action(new, "captured")]
+    safe = fixture.transition(
+        tmp_path / "safe", baseline_records=[profile, old], proposed_records=[profile, old, new],
+        selected=ids, actions=actions,
+    )
+    contradictory = fixture.transition(
+        tmp_path / "contradictory", baseline_records=[profile, old],
+        proposed_records=[profile, denied_update, new], selected=ids,
+        actions=[actions[0], fixture.action(denied_update, "captured"), actions[2]],
+    )
+
+    repo = tmp_path / "git"
+    repo.mkdir()
+
+    def git(*args, allow_failure=False):
+        result = subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=Backup Fixture",
+             "-c", "user.email=fixture@example.invalid", *args],
+            capture_output=True, text=True, check=not allow_failure,
+        )
+        return result.returncode if allow_failure else result.stdout.strip()
+
+    def put_tree(root):
+        for path in root.rglob("*"):
+            if path.is_file():
+                target = repo / path.relative_to(root)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(path.read_bytes())
+        git("add", "--", "records", "backup-index.json")
+
+    git("init", "--initial-branch=main")
+    put_tree(safe["baseline_root"])
+    git("commit", "-m", "isolated baseline")
+    head = git("rev-parse", "HEAD")
+    put_tree(safe["proposed_root"])
+    staged = git("commit-tree", git("write-tree"), "-p", head, "-m", "independent repair")
+    put_tree(contradictory["proposed_root"])
+    different_stage = git("commit-tree", git("write-tree"), "-p", head, "-m", "different staged bytes")
+    assert different_stage != staged
+
+    broker = WeeklyBroker(tmp_path / "run", mode)
+    broker.submit("profile_validation", {"profile_identity": ids[0], "destination": RUNNER_DESTINATION})
+    broker.submit("destination_validation", {
+        "private_and_pinned": True, "head": head,
+        "destination": RUNNER_DESTINATION, "indexed_identities": ids[:2],
+    })
+    broker.submit("publication_capability", {
+        "conditional_non_forced": True, "head": head, "probe_writes": False,
+    })
+    broker.submit("candidate_inventory", {"scope_packet": {
+        "schema_version": 1, "profile": ids[0], "canonical_records": [],
+        "canonical_mentions": [], "excluded": [], "candidates": ids,
+        "candidate_enumeration": {"complete": True, "gaps": []},
+        "user_designations": [item | {"designation_reference": "approved-support"} for item in ids[1:]],
+    }})
+    broker.submit("permissions_and_capture", {
+        "dispositions": [{"identity": row["identity"], "status": row["status"]} for row in actions],
+    })
+
+    def validation(case):
+        case["expectations"]["baseline"]["commit"] = head
+        return {
+            "baseline_commit": head, "baseline_root": str(case["baseline_root"]),
+            "coverage_expectations": case["expectations"],
+        }
+
+    def evidence(case, commit=staged):
+        return {
+            "expected_head": head, "rechecked": True, "snapshot_root": str(case["proposed_root"]),
+            "content_change": True, "staged_commit": commit,
+            "staged_readback": {
+                "commit": git("rev-parse", commit),
+                "parents": git("show", "-s", "--format=%P", commit).split(),
+                "tree_id": git("rev-parse", f"{commit}^{{tree}}"),
+            },
+            "validation": validation(case),
+        }
+
+    wrong = broker.submit("source_recheck_and_validation", evidence(contradictory), allow_error=True)
+    assert wrong.returncode == 2
+    assert git("rev-parse", "HEAD") == head
+    wrong_tree = broker.submit(
+        "source_recheck_and_validation", evidence(safe, different_stage), allow_error=True,
+    )
+    assert wrong_tree.returncode == 2
+    assert broker.call() == broker.current
+    assert git("rev-parse", "HEAD") == head
+    broker.submit("source_recheck_and_validation", evidence(safe))
+    request = broker.current["request"]
+    if mode == "dry-run":
+        assert request == {"action": "latest_snapshot_recovery", "commit": head}
+        broker.submit("latest_snapshot_recovery", {
+            "commit": head, "result": "fresh", "mappings_verified": True,
+            "snapshot_root": str(safe["baseline_root"]),
+        })
+        broker.submit("older_policy", {"history_complete": True, "receipts": []})
+        broker.submit("finalize_receipt", runner_receipt_draft())
+        broker.submit("fallback_readback", {
+            "receipt_sha256": broker.current["request"]["receipt_sha256"],
+        })
+        assert broker.current["request"]["action"] == "done"
+        assert broker.current["request"]["github_readback"] is None
+        assert git("rev-parse", "HEAD") == head
+        return
+
+    assert request["allow_git_write"] is True
+    assert request["expected_head"] == head
+    assert request["staged_commit"] == staged
+
+    assert git("update-ref", "refs/heads/main", staged, "b" * 40, allow_failure=True) != 0
+    assert git("rev-parse", "HEAD") == head
+    git("update-ref", "refs/heads/main", staged, head)
+    assert git("rev-parse", "HEAD^") == head
+    assert git("show", "HEAD:records/denied.md") == "prior"
+    assert git("show", "HEAD:records/added.md") == "new"
+    wrong_readback = broker.submit("content_publication_and_readback", {
+        "commit": staged, "tree_id": git("rev-parse", f"{different_stage}^{{tree}}"),
+        "matched": True, "published": True,
+    }, allow_error=True)
+    assert wrong_readback.returncode == 2
+    assert broker.call() == broker.current
+    broker.submit("content_publication_and_readback", {
+        "commit": git("rev-parse", "HEAD"), "tree_id": git("rev-parse", "HEAD^{tree}"),
+        "matched": True, "published": True,
+    })
+    recovered = tmp_path / "git-readback"
+    for name in git("ls-tree", "-r", "--name-only", staged).splitlines():
+        payload = subprocess.check_output(["git", "-C", str(repo), "show", f"{staged}:{name}"])
+        path = recovered / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+    broker.submit("latest_snapshot_recovery", {
+        "commit": staged, "result": "fresh", "mappings_verified": True,
+        "snapshot_root": str(recovered), "validation": validation(safe),
+    })
+    broker.submit("older_policy", {"history_complete": True, "receipts": []})
+    draft = runner_receipt_draft()
+    draft["counts"]["changed"] = 1
+    broker.submit("finalize_receipt", draft)
+    receipt_request = broker.current["request"]
+    assert receipt_request["receipt"]["published_content_commit"] == staged
+    assert receipt_request["receipt"]["snapshot_commit"] == staged
+    assert receipt_request["receipt"]["status"] == "incomplete"

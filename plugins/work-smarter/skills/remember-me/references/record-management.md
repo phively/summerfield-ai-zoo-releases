@@ -15,6 +15,7 @@ Read this reference before creating or changing the index or a topic file, selec
 - [History](#history)
 - [Lifecycle and coherence](#lifecycle-and-coherence)
 - [Maintenance triggers and audit](#maintenance-triggers-and-audit)
+- [Bounded cleanup review](#bounded-cleanup-review)
 - [Failure behavior](#failure-behavior)
 
 ## Canonical records
@@ -184,6 +185,14 @@ These numerical thresholds are conservative default design heuristics, not unive
 After all required audit checks complete, an audit may conclude that no content changes are needed. With write authorization, record and read back `last-audited` and any maintained growth/change baselines, including after that outcome. Incomplete or failed audits preserve the prior audit-completion metadata and remain due; ordinary saves do not reset it. Only a completed review of the full Remember Me file set and its required checks advances the index's audit date. Check due status when invoked; these instructions do not schedule background reviews.
 
 Conversation-context compaction is not persistent-record compaction. After conversation compaction, refresh the current conversational brief and recheck exact constraints against their authoritative sources. Audit the persistent remember-me records only when one of the record triggers above is met.
+
+### Bounded cleanup review
+
+For an explicit scoped cleanup request, use the [shared cleanup reconciliation view](../../../shared/record-audits.md#bounded-cleanup-review) and [handoff contract](../../../shared/handoff-contracts.md#remember-me-and-record-backup-bounded-cleanup-handoff). Join relevant candidates by scoped identity across current indexes, owner records, direct canonical references, the current backup manifest, and the canonical permission profile. Assess actual content against current authorities and targeted history; do not infer eligibility or usefulness from folder membership, filename, prior inclusion, or permission status alone. Distinguish duplication, superseded claims, unique current context, useful historical reasoning, and unresolved contradiction, then state the identity, location, owner, rationale, proposed action, and uncertainty in the bounded proposal.
+
+Keep source usefulness and owner decisions separate from backup availability and grant status. Route source edits through the record's current owner and the loss-controlled transaction above. Route backup removals to Record Backup. A backup-only request does not authorize source edits or grant changes. Preserve active grants when backup items are removed; revoke or change one only after separate explicit approval and fresh readback from the current canonical permission profile. Never transfer a grant merely because a record was removed from a backup.
+
+A bounded cleanup review does not advance `last-audited`. An interrupted, failed, or scoped review preserves the prior audit-completion metadata and remains distinct from a completed full Memory audit. Update `last-audited` only after the full Remember Me file set and its required checks are complete.
 
 For an authorized audit, use the canonical [Work Smarter record-audit protocol](../../../shared/record-audits.md#loss-controlled-audits). Inventory the complete Remember Me file set plus every protected semantic item before drafting. Stage the candidate outside the canonical folder, map all before and after items bidirectionally, run `python scripts/validate_memory_audit.py`, and inspect the full diff. A compaction or split must preserve exact constraints, numerical rules, provenance, stable identifiers, required pointer targets, meaningful history, attribution, uncertainty, and ownership. Rewording a protected non-exact item requires a recorded semantic-equivalence review; factual changes require the applicable confirmation and must remain distinct from maintenance.
 

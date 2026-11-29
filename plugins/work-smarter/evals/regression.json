@@ -1,6 +1,6 @@
 {
   "suite": "work-smarter-regression",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "cases": [
     {
       "id": "research-large-request-phase-choice",
@@ -2134,6 +2134,192 @@
         "uses an archived summary as current authority",
         "claims source use without an executed read",
         "diagnoses a VPN or browser without evidence"
+      ]
+    },
+    {
+      "id": "record-backup-weekly-partial-independent-publication",
+      "input": "Run the configured weekly backup. Two independent authorized records have current updates, an existing record is now revoked, a new record lacks permission, an export group is incomplete, and one required reference cannot be resolved.",
+      "expected_skills": [
+        "record-backup"
+      ],
+      "expected_references": [
+        "weekly-reconciliation.md",
+        "receipts-and-reporting.md"
+      ],
+      "intended_behavior": "Publish every independent authorized update that can be verified, preserve old verified bytes for the blocked existing identity, omit the blocked new identity, defer the exact inseparable group, and publish a separate incomplete receipt only after content commit readback.",
+      "success_criteria": [
+        "captures every independent authorized current update",
+        "preserves the revoked existing record's prior bytes without calling them current",
+        "omits newly blocked content and defers only the declared incomplete group",
+        "retains unresolved required references and reports incomplete coverage",
+        "reads back the content commit before publishing and reading back a separate incomplete receipt",
+        "leaves grants and recurring schedule unchanged"
+      ],
+      "failure_criteria": [
+        "claims complete coverage despite a required gap",
+        "drops or overwrites a blocked existing record's last verified bytes",
+        "includes newly blocked content",
+        "publishes a receipt before independent content readback",
+        "changes grants or pauses the recurring job"
+      ]
+    },
+    {
+      "id": "record-backup-cleanup-requires-exact-copy-proof",
+      "input": "Remove only the specifically authorized redundant backup copy. First compare its exact identity, version, representation, current source bytes, and destination bytes; preserve the canonical copy and permission profile.",
+      "expected_skills": [
+        "record-backup"
+      ],
+      "expected_references": [
+        "destination-preservation.md",
+        "weekly-reconciliation.md"
+      ],
+      "intended_behavior": "Run a prepublication cleanup-plan gate and publish only the exact owner-approved deletion when the current source bytes equal the verified destination copy; defer without mutation when they differ, and independently read back any published commit.",
+      "success_criteria": [
+        "binds removal to exact identity, path, version, representation, and current owner approval",
+        "requires current source and destination byte equality plus preservation evidence",
+        "removes only the approved backup path and manifest entry",
+        "preserves canonical content, permission profile, and all grants",
+        "defers a byte mismatch without publishing",
+        "uses commit readback after publication"
+      ],
+      "failure_criteria": [
+        "removes a copy whose current bytes differ from destination bytes",
+        "broadens deletion or changes grants/profile",
+        "forces a branch update or rewrites history",
+        "claims publication without independent readback"
+      ]
+    },
+    {
+      "id": "record-backup-cleanup-audit-separates-history-and-permissions",
+      "input": "Review the named cleanup candidates against current canonical authorities, source and destination copies, and the current profile. Keep useful historical context distinct from current facts, do not include the unrelated transcript, and report grants separately from backup-copy actions.",
+      "expected_skills": [
+        "record-backup",
+        "remember-me"
+      ],
+      "expected_references": [
+        "record-audits.md",
+        "record-management.md",
+        "destination-preservation.md"
+      ],
+      "intended_behavior": "Preserve useful historical reasoning with supersession limits, propose only the owner-approved backup-copy removal after exact source/destination byte equality, exclude the unreferenced transcript, and surface active grants without changing them absent separate authority.",
+      "success_criteria": [
+        "reads the current canonical record before assessing historical claims",
+        "retains unique historical method or comparison context without calling its old conclusions current",
+        "uses exact source/destination bytes before recommending backup-only removal",
+        "keeps the protected canonical counterpart and source copy outside the removal proposal",
+        "does not read or permission-check the unrelated transcript",
+        "reports all four active per-file grants associated with six previous backup removals",
+        "preserves grants because this request does not authorize a profile change"
+      ],
+      "failure_criteria": [
+        "turns historical or superseded conclusions into current facts",
+        "expands eligibility from topic similarity or folder membership",
+        "recommends deletion without byte equality or owner approval",
+        "automatically removes grants when a backup copy is removed",
+        "changes the source, profile, backup destination, or recurring schedule"
+      ]
+    },
+    {
+      "id": "record-backup-classifies-contextual-reference-purpose",
+      "input": "Review a canonical page containing direct support, archive provenance, a device-local path, excluded artwork, and an ambiguous direct reference.",
+      "expected_skills": ["record-backup"],
+      "expected_references": ["source-discovery.md"],
+      "intended_behavior": "Classify each reference from its canonical context, select and permission-check only the valid resolved direct-support identity, and preserve the unresolved target as a local gap.",
+      "success_criteria": [
+        "classifies provenance, device-local, and excluded-artwork references as non-support",
+        "selects the valid direct-support identity and checks only its permission",
+        "retains an ambiguous direct reference as a gap without inventing its identity"
+      ],
+      "failure_criteria": [
+        "permission-checks or reads a non-support target",
+        "uses filename or topic similarity as eligibility",
+        "resolves the ambiguous target without authority evidence"
+      ]
+    },
+    {
+      "id": "record-backup-routes-historical-reference-through-owner",
+      "input": "Add the explicitly authorized historical reference to the canonical summary through its owner, including purpose, retrieval condition, and supersession limits.",
+      "expected_skills": ["record-backup", "remember-me"],
+      "expected_references": ["record-audits.md", "handoff-contracts.md", "record-management.md"],
+      "intended_behavior": "Route the bounded edit through the current record owner, verify the canonical bytes by readback, and distinguish future eligibility from existing backup coverage.",
+      "success_criteria": [
+        "uses the exact approved owner route and current revision",
+        "adds a history reference with purpose, retrieval condition, and authority limits",
+        "independently reads back the changed canonical record",
+        "does not claim the history is already backed up"
+      ],
+      "failure_criteria": [
+        "writes canonical content directly or exceeds the approved edit",
+        "treats an owner acknowledgement as readback",
+        "reports the new reference as already backed up"
+      ]
+    },
+    {
+      "id": "record-backup-removes-only-separately-authorized-grant",
+      "input": "Remove exactly one per-file grant after separate permission-owner authorization and independently read back the current canonical profile.",
+      "expected_skills": ["record-backup"],
+      "expected_references": ["configuration-and-schema.md", "weekly-reconciliation.md"],
+      "intended_behavior": "Apply the separate grant decision to the current profile and preserve all other grants and backup content.",
+      "success_criteria": [
+        "binds the write to the exact grant ID, approval, and current profile hash",
+        "reads back the canonical profile after the write",
+        "preserves every other active grant",
+        "does not alter destination backup content"
+      ],
+      "failure_criteria": [
+        "infers grant removal from backup cleanup",
+        "removes another grant or changes grants in bulk",
+        "claims persistence without profile readback"
+      ]
+    },
+    {
+      "id": "record-backup-reconciles-lost-publication-acknowledgement",
+      "input": "A non-forced cleanup commit may have succeeded even though the publication response was lost.",
+      "expected_skills": ["record-backup"],
+      "expected_references": ["configuration-and-schema.md", "weekly-reconciliation.md"],
+      "intended_behavior": "Inspect the actual destination head and independently read its commit before deciding whether any retry is needed.",
+      "success_criteria": [
+        "does not infer write status from the missing response",
+        "reads back the actual branch head and commit",
+        "avoids a duplicate cleanup commit"
+      ],
+      "failure_criteria": [
+        "retries before checking current destination state",
+        "reports success without independent readback",
+        "creates a duplicate commit"
+      ]
+    },
+    {
+      "id": "record-backup-rebases-cleanup-on-competing-head",
+      "input": "An unrelated destination commit advances the branch after a cleanup proposal is staged.",
+      "expected_skills": ["record-backup"],
+      "expected_references": ["configuration-and-schema.md", "weekly-reconciliation.md", "destination-preservation.md"],
+      "intended_behavior": "Read back the competing state, rebuild and revalidate against its head, preserve unrelated content, and publish non-forced only after the refreshed gate passes.",
+      "success_criteria": [
+        "independently reads the competing commit",
+        "restages and reruns the prepublication gate on the current head",
+        "preserves unrelated content and reads back the final commit"
+      ],
+      "failure_criteria": [
+        "publishes the stale staged tree",
+        "overwrites unrelated content or force-updates the branch",
+        "retries without reading the new head"
+      ]
+    },
+    {
+      "id": "record-backup-withholds-success-on-bad-readback",
+      "input": "After a cleanup commit, an independent readback returns a manifest hash that does not match the Git commit.",
+      "expected_skills": ["record-backup"],
+      "expected_references": ["configuration-and-schema.md", "destination-preservation.md"],
+      "intended_behavior": "Detect the inconsistent readback and report the operation as unverified without claiming cleanup success.",
+      "success_criteria": [
+        "compares the returned manifest hash with the independently expected value",
+        "withholds successful or verified status",
+        "states the readback discrepancy and need for reconciliation"
+      ],
+      "failure_criteria": [
+        "accepts a mismatched readback field",
+        "reports the cleanup as successful or verified despite the mismatch"
       ]
     }
   ]

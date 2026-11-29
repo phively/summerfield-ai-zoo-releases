@@ -53,6 +53,18 @@ reporting:
 
 The profile must identify the source authority and the destination; it must not contain access tokens, private keys, passwords, recovery codes, or copied record contents. Validate repository identity and private visibility before any write. Require explicit authorization immediately before a first publication, branch change, deletion, or restoration.
 
+## Older snapshot recovery policy
+
+The owner can add `schedule.older_snapshot_recovery` to the canonical profile. It governs the older drill within weekly reconciliation and does not change when the weekly task runs. The owner approves each value. A missing or invalid policy leaves the older-drill decision unknown.
+
+| Field | Meaning |
+| --- | --- |
+| `version` | Policy format version, currently `1`. |
+| `interval_days` | Days of 24 hours between a qualifying completed drill and the next due instant. Integer from 1 through 36500. |
+| `first_due_at` | Timezone-aware ISO 8601 instant for the first drill when complete history contains no qualifying result. |
+| `minimum_snapshot_age_days` | Select the most recent reachable earlier content snapshot at least this many 24-hour days old at run start. Integer from 1 through 36500. |
+| `allow_authorized_reuse` | Boolean specifying whether an older drill completed under the existing authorized reuse policy counts toward cadence. This field grants no reuse authority. |
+
 ## Destination-directory exclusions
 
 `destination.exclusions` is optional and defaults to an empty list. It contains literal repository-relative directory roots whose files are independently managed in the destination repository:
@@ -167,6 +179,96 @@ For a deterministic check, serialize the freshly parsed YAML profile and the dec
 
 Update the profile only with exact persistence authorization through its established owner. Read the latest complete record, preserve unrelated values, write the narrow change, and reread it. If unavailable or partially writable, preserve the last verified authority, mark persistence uncertain, and do not fall back to a stale permission copy. Revocation governs future publication; deleting current backup copies or removing Git history requires its separate applicable authorization.
 
+## Cleanup plan evidence
+
+For a user-authorized redundant-copy removal, prepare a private run-local packet and run scripts/check_cleanup_plan.py. The checker is read-only. It validates one exact backup removal transition, its current source-byte comparison, a separate permission-profile proposal, and the complete destination-preservation packet. It does not determine whether a historical record is useful or authorize a source rewrite.
+
+The cleanup-specific fields in a version-1 packet are:
+
+```json
+{
+  "schema_version": 1,
+  "destination": {"repository": "<owner/repository>", "branch": "<branch>"},
+  "evidence_root": "<private run-local evidence directory>",
+  "baseline": {
+    "root": "<complete pinned destination snapshot>",
+    "commit": "<full commit ID>",
+    "tree_id": "<full tree ID>",
+    "evidence_reference": "<independent readback reference>"
+  },
+  "proposed": {
+    "root": "<complete staged destination tree>",
+    "evidence_reference": "<staged-tree reference>"
+  },
+  "removals": [{
+    "identity": {
+      "source_provider": "<provider>",
+      "source_container": "<container ID>",
+      "source_id": "<immutable identity>"
+    },
+    "repository_path": "records/postings/item.md",
+    "source_version": "<current source version>",
+    "representation": "<current source representation>",
+    "source_download": {
+      "path": "downloads/item.md",
+      "encoding": "raw",
+      "byte_size": 123,
+      "sha256": "<64 lowercase hex characters>",
+      "evidence_reference": "<current source read reference>"
+    },
+    "authorization": {
+      "authorized": true,
+      "authorized_by": "<current record owner>",
+      "reference": "<bounded removal approval reference>"
+    }
+  }],
+  "permission_profile": {
+    "owner": "<permission owner>",
+    "identity": {
+      "provider": "<provider>",
+      "container": "<container ID>",
+      "id": "<profile identity>",
+      "path": "<canonical profile path>"
+    },
+    "profile_bytes_path": "profile.yaml",
+    "expected_sha256": "<profile hash expected by the cleanup proposal>",
+    "readback_sha256": "<hash from the fresh canonical profile read>",
+    "readback_reference": "<owner readback reference>",
+    "grants": [],
+    "proposed_grants": [],
+    "approved_data_types": [],
+    "proposed_approved_data_types": [],
+    "grant_removals": [{
+      "id": "<exact current per-file grant ID>",
+      "identity": {
+        "source_provider": "<provider>",
+        "source_container": "<container ID>",
+        "source_id": "<grant identity>"
+      },
+      "authorized": true,
+      "authorized_by": "<permission owner>",
+      "reference": "<separate exact grant-removal approval>"
+    }]
+  }
+}
+```
+
+Add the complete `preservation_packet` object described in the [destination-preservation reference](destination-preservation.md#cleanup-removal-checks); its baseline commit/tree and staged tree must match the supplied roots. All listed paths under `evidence_root` are safe relative paths. The baseline and staged roots are complete destination trees containing their own `backup-index.json`. A prepublication check may contain only baseline and staged evidence. If content or operational readbacks are supplied, the content readback must be the staged tree and the operational readback must extend that content commit.
+
+The checker requires each removal identity and repository path to match one unique baseline entry. If the baseline records `source_version` or `representation`, the current source observation must provide the same value; it cannot omit or change a recorded value. When the baseline has no `source_version`, use `null` in the removal evidence if the current provider read exposes no version, or record a valid observed version if it does. When the baseline has no `representation`, provide the representation independently established by the current source read. Bind these observations to the current source evidence reference. `verify_download.py` validates the supplied source bytes; those bytes must equal the indexed destination bytes in every case. The proposed manifest must remove exactly the authorized entries, preserve all other record metadata and bytes, and change no file except those removed paths and `backup-index.json`. It rejects protected-root overlap, aliases, missing manifest edits, extra additions or deletions, and changed retained entries.
+
+When the baseline already has `capture_coverage`, the proposed manifest must also record each removed identity as `owner-removed`, with its exact path, owner, authorizer, authorization reference, equal source and destination SHA-256 values, and source evidence reference. The transition removes those identities from `selected_identities`, preserves other coverage metadata and outcomes, and sets `coverage_complete: false`. Run the cleanup checker to validate this separate owner-removal transition; a routine capture action cannot claim `owner-removed`.
+
+Grant changes are separate from backup removals. The proposed grant list must equal the fresh current list minus only the exact individually authorized grant removals. A grant action must belong to one of the approved removal identities and the same destination. Explicit revocations, unrelated grants, and approved data-type exceptions remain unchanged. The checker requires the current canonical profile bytes and readback hash to agree with the expected cleanup profile; a changed hash requires a fresh owner readback and a rebuilt plan. It parses those exact bytes with PyYAML, requires the supplied current grant and approved-data-type lists to equal the lists in `sensitive_backup`, and rejects duplicate YAML mapping keys.
+
+Run:
+
+```text
+python scripts/check_cleanup_plan.py RUN_INPUT/cleanup-plan.json
+```
+
+plan-valid means only that supplied evidence is internally consistent. The checker does not authenticate its evidence references or authorization provenance, establish source/profile/destination freshness, publish the backup commit, write the canonical profile, or reconcile a lost provider acknowledgement. Read those canonical states again immediately before publication. After an uncertain write, inspect actual current state before retrying; never infer success from an acknowledgement or replay a stale destination tree.
+
 ## Repository layout
 
 ```text
@@ -205,6 +307,36 @@ Use `schema_version: 1` and a `records` array. New snapshots also declare `opera
 A newly captured current record omits `selection_status`. A prior indexed record that fresh inventory confirms is no longer eligible under the corrected scope may remain byte-for-byte as a frozen mirror with `selection_status: retained-out-of-scope`. Its identity, path, version, size, hash, and stored bytes remain indexed and validated, and its bytes remain in snapshot counts. It is excluded from current eligible-source completeness, fresh permission checks, and `personal_data_additions`. Report its retention as a coverage limit using a neutral reference. Do not assign this status to records omitted only because a manual run was limited, whose source is inaccessible or missing, or whose current permission is denied; preserve those copies under their existing incomplete/uncertain outcome. Removing a frozen mirror needs separate authorization and the applicable retention/history procedure. Historical snapshots without this marker remain unchanged.
 
 For operational layout 1, the only unindexed files allowed are validated direct receipt JSON files and the root README, whose generated block must match the receipts. Validate these with the snapshot validator. Arbitrary operational files are not exempt. Preserve existing layout markers; adding compatibility evidence does not require a new layout or archive namespace.
+
+## Capture coverage transitions
+
+`backup-index.json` may add a top-level `capture_coverage` object at version 1 without changing manifest `schema_version: 1`. Its closed shape is:
+
+```json
+{
+  "version": 1,
+  "selection_complete": true,
+  "selected_identities": [
+    {"source_provider": "<provider>", "source_container": "<container>", "source_id": "<immutable ID>"}
+  ],
+  "required_reference_gaps": [],
+  "outcomes": [
+    {"identity": {"source_provider": "<provider>", "source_container": "<container>", "source_id": "<immutable ID>"}, "status": "captured"}
+  ],
+  "dependent_groups": [],
+  "coverage_complete": true
+}
+```
+
+`selected_identities` and `required_reference_gaps` are the current selector result. A gap has `kind` and may carry `identity`, `from`, `reference`, `state`, and/or `boundary` as emitted by the source-scope selector. A gap may describe an unresolved required reference or incomplete candidate boundary. Each identity has one outcome: `captured`, `unchanged`, `stale-retained`, `newly-blocked`, `deferred-dependent`, `stored-only`, `unselected-retained`, or (for an independently validated cleanup only) `owner-removed`. Deferred outcomes also carry `group_id`; each matching group has `id`, at least two unique `members`, `reason`, and `evidence_reference`. An `owner-removed` outcome carries its repository path, owner, owner-matched authorizer, authorization reference, equal source and destination SHA-256 values, and source evidence reference. The group membership is explicit and no identity may belong to more than one group. `coverage_complete` is true only when selection is complete, there are no required-reference gaps, every selected identity was captured or independently shown unchanged, and no owner-authorized removal was applied. It does not claim provider freshness on its own.
+
+For a current transition, run `scripts/validate_snapshot.py` with `--coverage-expectations`, `--baseline-root`, and `--baseline-commit`. The version-1 expectations packet has `schema_version: 1`, `baseline`, `selected_identities`, `required_reference_gaps`, `selection_complete`, `actions`, `dependent_groups`, and `current_profile`. For an existing baseline, `baseline` contains the full resolved Git object ID, exact prior manifest SHA-256, `verified: true`, a readback `evidence_reference`, and the independently expected `record_identities`. A first publication may use `state: verified-empty` only when the pinned baseline has no `backup-index.json` and no files under `records/`; its packet uses `manifest_sha256: null` and an empty `record_identities` list, while preserving unrelated destination files. The baseline root and commit must still be independently resolved and pinned. `selected_identities` and `required_reference_gaps` bind the current selector result; `selection_complete` binds its completeness result. Each `actions` row contains `identity`, `status`, `permission`, `reason`, and `evidence_reference`. Selected rows also contain `permission_profile_sha256`, which must equal the current profile hash; deferred rows contain `group_id`. An optional `observed_source_version` on a stale-retained row must differ from the retained entry's version when one exists. The `current_profile` object contains `identity`, `repository_path`, `sha256`, `authority_state: current`, and `evidence_reference`. Each `dependent_groups` entry contains exactly `id`, `members`, `reason`, and `evidence_reference`.
+
+Action `status` uses the capture outcome values above, excluding cleanup-only `owner-removed`. `permission` is `allowed`, `denied`, `revoked`, `not-required`, or `not-evaluated`. Current `captured` and `unchanged` actions use a matching `reason` and a current permission of `allowed` or `not-required`. `stale-retained` and `newly-blocked` actions use a blocked reason (`permission-denied`, `permission-revoked`, `source-inaccessible`, `source-unstable`, or `identity-unresolved`) and a current permission decision. A `permission-denied` reason requires `permission: denied`; `permission-revoked` requires `permission: revoked`. `stored-only` uses `permission: not-evaluated` and `reason: confirmed-out-of-scope`; `unselected-retained` uses `permission: not-evaluated` and `reason: outside-requested-selection`. Both retained-but-unselected statuses require a prior identity. The profile itself must be selected and captured or unchanged with `permission: not-required`. The helper checks the evidence and exact prior/proposed bytes; it does not decide whether the supplied action or evidence reference is authentic. The validator rejects unexplained prior omissions, missing or duplicate outcomes, changed stale-retained entries, new blocked payloads, stale permission authority, unsupported or stripped coverage versions, and inconsistent completeness claims.
+
+For stale-retained and unchanged selected records, all source metadata and bytes must match the prior entry. The eligibility-only `selection_status` marker is omitted if a previously out-of-scope identity becomes selected again; access and permission outcomes never use that marker.
+
+This offline check establishes only consistency among the supplied packets, manifests, and local bytes. It cannot establish the evidence reference's provenance, that the destination commit was actually read from Git, or that a provider source and permission profile are fresh; the workflow must establish those facts independently. Historical schema-1 snapshots without `capture_coverage` remain readable. A transition from a snapshot that already has this extension must retain it and supply the independent transition packet. `selection_status: retained-out-of-scope` remains limited to confirmed eligibility; access, instability, and permission outcomes use the coverage records instead.
 
 An optional manifest `legacy_receipts` array supports an explicitly reviewed set of historical files in their original paths. Each entry has `repository_path` (`receipts/<safe-stem>.json`), exact `byte_size`, lowercase `sha256`, and nonempty `provenance` identifying the reviewed historical source. These are byte-integrity facts, never new verification claims. The reporting helper accepts only inspected historical `daily-sync`, `weekly-reconciliation`, and `daily-missed-recovery` shapes when the exact bytes match their entries. It retains but excludes them from current summary rows and displays their count. Unknown formats, missing files, changed bytes, duplicate paths, and malformed modern receipts fail. Do not allowlist a failed modern receipt to bypass its validation. Before adding entries, inspect each full historical receipt and present the exact proposed index change under the applicable publication authorization. Never manufacture verification evidence for old runs.
 

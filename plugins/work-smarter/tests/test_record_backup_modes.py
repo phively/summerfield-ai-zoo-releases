@@ -4,8 +4,11 @@ These tests validate offline packets, snapshots and independent state checks.
 They do not activate the skill or contact a source or destination provider.
 """
 
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -38,6 +41,55 @@ scope_fixtures = importlib.util.module_from_spec(scope_spec)
 scope_spec.loader.exec_module(scope_fixtures)
 
 
+def _git(directory, *arguments):
+    return subprocess.run(
+        ["git", *arguments], cwd=directory, check=True, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ).stdout.strip()
+
+
+def _record(identity, path, source_path, content, *, classification, version=None):
+    value = {
+        "repository_path": path,
+        **identity,
+        "source_path": source_path,
+        "owner": "synthetic-owner",
+        "classification": classification,
+        "byte_size": len(content),
+        "sha256": hashlib.sha256(content).hexdigest(),
+    }
+    if version is not None:
+        value["source_version"] = version
+    return value
+
+
+def _write_capture_snapshot(root, records, payloads, manifest):
+    for item in records:
+        path = root / item["repository_path"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payloads[item["repository_path"]])
+    (root / "backup-index.json").write_text(
+        json.dumps(manifest, sort_keys=True), encoding="utf-8"
+    )
+
+
+def _read_git_snapshot(remote, commit, root):
+    manifest_bytes = subprocess.run(
+        ["git", "--git-dir", str(remote), "show", f"{commit}:backup-index.json"],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ).stdout
+    manifest = json.loads(manifest_bytes)
+    payloads = {}
+    for item in manifest["records"]:
+        relative = item["repository_path"]
+        payloads[relative] = subprocess.run(
+            ["git", "--git-dir", str(remote), "show", f"{commit}:{relative}"],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ).stdout
+    _write_capture_snapshot(root, manifest["records"], payloads, manifest)
+    return manifest, manifest_bytes, payloads
+
+
 def validate(snapshot):
     return validator.validate(
         snapshot["root"],
@@ -45,6 +97,361 @@ def validate(snapshot):
         destination_policy=snapshot["policy"],
         policy_expectations=snapshot["expectations"],
     )
+
+
+@pytest.mark.parametrize("mode", ["daily", "manual", "weekly"])
+def test_partial_capture_publishes_and_reads_back_independent_change(tmp_path, mode):
+    source_packet = scope_fixtures.source_packet()
+    source_packet["canonical_mentions"][0]["state"] = "ambiguous"
+    source_packet["canonical_mentions"][0]["targets"] = [
+        scope_fixtures.identity("salary-file"),
+        scope_fixtures.identity("ambiguous-salary-candidate"),
+    ]
+    source_packet["candidates"].append(
+        scope_fixtures.identity("ambiguous-salary-candidate")
+    )
+    dependent_ids = ["dependent-export-index", "dependent-export-payload"]
+    for source_id in dependent_ids:
+        dependent = scope_fixtures.identity(source_id)
+        source_packet["user_designations"].append(
+            dependent | {"designation_reference": f"synthetic-{source_id}-designation"}
+        )
+        source_packet["candidates"].append(dependent)
+    selection = scope_fixtures.scope.select_sources(source_packet)
+    assert not selection["complete"]
+    selected = [item["identity"] for item in selection["selected"]]
+    selected_by_id = {item["source_id"]: item for item in selected}
+    assert set(selected_by_id) == {
+        "profile", "current-authority", "designated-reference", *dependent_ids
+    }
+
+    profile_bytes = b"synthetic current permission profile\n"
+    retained_bytes = b"last verified canonical bytes\n"
+    captured_bytes = b"independent authorized update\n"
+    dependent_bytes = {
+        "dependent-export-index": b"last verified export index\n",
+        "dependent-export-payload": b"last verified export payload\n",
+    }
+    profile = _record(
+        selected_by_id["profile"], "records/configuration/profile.yaml",
+        "profile.yaml", profile_bytes, classification="configuration",
+    )
+    retained = _record(
+        selected_by_id["current-authority"], "records/topics/current-authority.md",
+        "current-authority.md", retained_bytes,
+        classification="current-authority", version=7,
+    )
+    captured = _record(
+        selected_by_id["designated-reference"], "records/topics/designated-reference.md",
+        "designated-reference.md", captured_bytes,
+        classification="supporting", version=2,
+    )
+    dependent_records = [
+        _record(
+            selected_by_id[source_id], f"records/exports/{source_id}.bin",
+            f"exports/{source_id}.bin", dependent_bytes[source_id],
+            classification="supporting", version=4,
+        )
+        for source_id in dependent_ids
+    ]
+    identities = [profile, retained, *dependent_records, captured]
+    identity_map = {
+        item["source_id"]: {
+            key: item[key]
+            for key in ("source_provider", "source_container", "source_id")
+        }
+        for item in identities
+    }
+    gap = selection["coverage_gaps"][0]
+
+    remote = tmp_path / "private-backup.git"
+    seed = tmp_path / "seed"
+    _git(tmp_path, "init", "--bare", str(remote))
+    _git(tmp_path, "init", "-b", "main", str(seed))
+    _git(seed, "config", "user.name", "Synthetic Backup Test")
+    _git(seed, "config", "user.email", "backup-test@example.invalid")
+    baseline_records = [profile, retained]
+    baseline_records.extend(dependent_records)
+    baseline_payloads = {
+        profile["repository_path"]: profile_bytes,
+        retained["repository_path"]: retained_bytes,
+        **{
+            item["repository_path"]: dependent_bytes[item["source_id"]]
+            for item in dependent_records
+        },
+    }
+    baseline_manifest = {"schema_version": 1, "records": baseline_records}
+    _write_capture_snapshot(seed, baseline_records, baseline_payloads, baseline_manifest)
+    _git(seed, "add", "-A")
+    _git(seed, "commit", "-m", "verified synthetic baseline")
+    baseline_commit = _git(seed, "rev-parse", "HEAD")
+    _git(seed, "remote", "add", "origin", str(remote))
+    _git(seed, "push", "-u", "origin", "main")
+
+    baseline_tree = tmp_path / "baseline-tree"
+    baseline_tree.mkdir()
+    baseline_manifest, baseline_manifest_bytes, baseline_payloads = _read_git_snapshot(
+        remote, baseline_commit, baseline_tree
+    )
+    baseline_manifest_digest = hashlib.sha256(baseline_manifest_bytes).hexdigest()
+
+    blocked_action = {
+        "identity": identity_map["current-authority"],
+        "status": "stale-retained",
+        "permission": "not-required",
+        "reason": "source-inaccessible",
+        "evidence_reference": "synthetic-source-access-gap",
+        "permission_profile_sha256": profile["sha256"],
+        "observed_source_version": 8,
+    }
+    group_id = "inseparable-synthetic-export"
+    actions = [
+        {
+            "identity": identity_map["profile"], "status": "unchanged",
+            "permission": "not-required", "reason": "unchanged",
+            "evidence_reference": "synthetic-profile-readback",
+            "permission_profile_sha256": profile["sha256"],
+        },
+        blocked_action,
+        *[
+            {
+                "identity": identity_map[item["source_id"]],
+                "status": "deferred-dependent", "permission": "not-required",
+                "reason": "dependent-source-unavailable",
+                "evidence_reference": "synthetic-owner-declared-export-transaction",
+                "permission_profile_sha256": profile["sha256"],
+                "group_id": group_id,
+            }
+            for item in dependent_records
+        ],
+        {
+            "identity": identity_map["designated-reference"],
+            "status": "captured", "permission": "allowed", "reason": "captured",
+            "evidence_reference": "synthetic-independent-capture",
+            "permission_profile_sha256": profile["sha256"],
+        },
+    ]
+    outcomes = []
+    for action in actions:
+        outcome = {"identity": action["identity"], "status": action["status"]}
+        if action["status"] == "deferred-dependent":
+            outcome["group_id"] = action["group_id"]
+        outcomes.append(outcome)
+    dependent_group = {
+        "id": group_id,
+        "members": [identity_map[source_id] for source_id in dependent_ids],
+        "reason": "the source exposes this export as one atomic package",
+        "evidence_reference": "synthetic-owner-declared-export-transaction",
+    }
+    coverage_extension = {
+        "version": 1,
+        "selection_complete": True,
+        "selected_identities": selected,
+        "required_reference_gaps": [gap],
+        "outcomes": outcomes,
+        "dependent_groups": [dependent_group],
+        "coverage_complete": False,
+    }
+    proposed_manifest = {
+        "schema_version": 1,
+        "records": identities,
+        "capture_coverage": coverage_extension,
+    }
+    proposed_payloads = {
+        profile["repository_path"]: profile_bytes,
+        retained["repository_path"]: retained_bytes,
+        **{
+            item["repository_path"]: dependent_bytes[item["source_id"]]
+            for item in dependent_records
+        },
+        captured["repository_path"]: captured_bytes,
+    }
+    proposed_tree = tmp_path / "proposed-tree"
+    proposed_tree.mkdir()
+    _write_capture_snapshot(
+        proposed_tree, identities, proposed_payloads, proposed_manifest
+    )
+    expectations = {
+        "schema_version": 1,
+        "baseline": {
+            "commit": baseline_commit,
+            "manifest_sha256": baseline_manifest_digest,
+            "verified": True,
+            "evidence_reference": "synthetic-independent-baseline-readback",
+            "record_identities": [
+                identity_map["profile"], identity_map["current-authority"],
+                *[identity_map[source_id] for source_id in dependent_ids],
+            ],
+        },
+        "selected_identities": selected,
+        "required_reference_gaps": [gap],
+        "selection_complete": True,
+        "actions": actions,
+        "dependent_groups": [dependent_group],
+        "current_profile": {
+            "identity": identity_map["profile"],
+            "repository_path": profile["repository_path"],
+            "sha256": profile["sha256"],
+            "authority_state": "current",
+            "evidence_reference": "synthetic-current-profile-readback",
+        },
+    }
+    staged = validator.validate(
+        proposed_tree, proposed_tree / "backup-index.json",
+        coverage_expectations=expectations,
+        baseline_root=baseline_tree,
+        baseline_commit=baseline_commit,
+    )
+    assert staged["capture_coverage"]["coverage_complete"] is False
+    assert staged["capture_coverage"]["outcome_counts"]["captured"] == 1
+    assert staged["capture_coverage"]["outcome_counts"]["stale-retained"] == 1
+    assert staged["capture_coverage"]["outcome_counts"]["deferred-dependent"] == 2
+    assert staged["capture_coverage"]["dependent_groups"] == [dependent_group]
+
+    publisher = tmp_path / "publisher"
+    _git(tmp_path, "clone", "--branch", "main", str(remote), str(publisher))
+    _git(publisher, "config", "user.name", "Synthetic Backup Test")
+    _git(publisher, "config", "user.email", "backup-test@example.invalid")
+    for relative, content in proposed_payloads.items():
+        path = publisher / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    (publisher / "backup-index.json").write_bytes(
+        (proposed_tree / "backup-index.json").read_bytes()
+    )
+    _git(publisher, "add", "-A")
+    _git(publisher, "commit", "-m", f"partial {mode} capture")
+    _git(publisher, "push", "origin", "main")
+    content_commit = _git(publisher, "rev-parse", "HEAD")
+
+    content_readback = tmp_path / "content-readback"
+    content_readback.mkdir()
+    remote_manifest, remote_manifest_bytes, remote_payloads = _read_git_snapshot(
+        remote, content_commit, content_readback
+    )
+    verified = validator.validate(
+        content_readback, content_readback / "backup-index.json",
+        coverage_expectations=expectations,
+        baseline_root=baseline_tree,
+        baseline_commit=baseline_commit,
+    )
+    assert verified["capture_coverage"]["coverage_complete"] is False
+    assert remote_payloads[retained["repository_path"]] == retained_bytes
+    for item in dependent_records:
+        assert remote_payloads[item["repository_path"]] == dependent_bytes[item["source_id"]]
+    assert remote_payloads[captured["repository_path"]] == captured_bytes
+
+    derived = reporting.derive_personal_data_additions(
+        {"state": "verified", "snapshot_commit": baseline_commit,
+         "manifest": baseline_manifest},
+        {
+            "state": "verified", "snapshot_commit": content_commit,
+            "manifest": remote_manifest,
+            "manifest_bytes": remote_manifest_bytes.decode("utf-8"),
+            "snapshot_packet": {
+                "state": "verified", "snapshot_commit": content_commit,
+                "manifest_sha256": hashlib.sha256(remote_manifest_bytes).hexdigest(),
+                "capture_coverage": verified["capture_coverage"],
+            },
+            "capture_coverage": verified["capture_coverage"],
+        },
+        [], [],
+    )
+    receipt = {
+        "schema_version": 1,
+        "run_id": f"partial-{mode}-run",
+        "mode": mode,
+        "status": "incomplete",
+        "started_at": "2026-11-01T10:00:00Z",
+        "ended_at": "2026-11-01T10:01:00Z",
+        "snapshot_commit": content_commit,
+        "checks": {"local_snapshot": True, "remote_snapshot": True},
+        "scope": "configured_scope" if mode == "weekly" else "synthetic selected identities",
+        "exclusions": "profile_exclusions_applied" if mode == "weekly" else "none",
+        "history_coverage": "history_current_only" if mode == "weekly" else "synthetic current-state capture",
+        "coverage_limits": (["current_source_coverage_incomplete"] if mode == "weekly"
+                            else derived["coverage_limits"]),
+        "current_state_complete": False,
+        "capture_coverage": derived["capture_coverage"],
+        "counts": {
+            "records": len(remote_manifest["records"]),
+            "bytes": sum(item["byte_size"] for item in remote_manifest["records"]),
+            "changed": 1,
+            "deleted": 0,
+        },
+        "discovery": {
+            "listing_calls": 1, "content_reads": len(selected),
+            "duplicates": 0, "pointer_cycles": 0, "retries": 1,
+        },
+        **({
+            "repaired_items": [], "unrecoverable_gaps": ["source_access_incomplete"] if mode == "weekly"
+                else ["synthetic reference gap"],
+            "source_access_limits": ["source_retrieval_unavailable"] if mode == "weekly"
+                else ["one selected source remains inaccessible"],
+            "restore_test": "snapshot_recovery_incomplete" if mode == "weekly"
+                else "Content commit readback passed; full recovery remains incomplete.",
+            "weekly_execution": {
+                "version": 3,
+                "completed_phases": list(reporting.WEEKLY_PHASES[:9]),
+                "last_completed_phase": "content_publication_and_readback",
+                "first_unfinished_phase": "latest_snapshot_recovery",
+                "stop_reason": "latest_recovery",
+                "latest_recovery": "not_attempted",
+                "older_recovery_policy": "unknown",
+                "older_recovery": "unknown",
+                "older_recovery_commit": None,
+            },
+        } if mode == "weekly" else {}),
+    }
+    reporting.validate_receipt(receipt, receipt["run_id"])
+
+    reporter = tmp_path / "reporter"
+    _git(tmp_path, "clone", "--branch", "main", str(remote), str(reporter))
+    _git(reporter, "config", "user.name", "Synthetic Backup Test")
+    _git(reporter, "config", "user.email", "backup-test@example.invalid")
+    reporting.store_receipt(reporter, receipt)
+    reporting.process(reporter, write=True)
+    _git(reporter, "add", "receipts", "README.md")
+    _git(reporter, "commit", "-m", f"report partial {mode} capture")
+    _git(reporter, "push", "origin", "main")
+
+    operational_commit = _git(reporter, "rev-parse", "HEAD")
+    operational_receipt = json.loads(subprocess.run(
+        ["git", "--git-dir", str(remote), "show",
+         f"{operational_commit}:receipts/{receipt['run_id']}.json"],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ).stdout)
+    reporting.validate_receipt(operational_receipt, receipt["run_id"])
+    assert operational_receipt["status"] == "incomplete"
+    assert operational_receipt["snapshot_commit"] == content_commit
+    assert operational_receipt["checks"]["remote_snapshot"] is True
+    assert operational_commit != content_commit
+
+
+def test_record_local_gaps_do_not_restore_all_or_nothing_mode_instructions():
+    skill = (ROOT / "skills" / "record-backup" / "SKILL.md").read_text()
+    daily = (ROOT / "skills" / "record-backup" / "references" / "daily-sync.md").read_text()
+    source = (ROOT / "skills" / "record-backup" / "references" / "source-discovery.md").read_text()
+    weekly = (ROOT / "skills" / "record-backup" / "references" / "weekly-reconciliation.md").read_text()
+    restore = (ROOT / "skills" / "record-backup" / "references" / "restore-staging.md").read_text()
+
+    assert "valid partial selection result" in skill
+    assert "continue with the selected identities" in daily
+    assert "exit 1" in source and "keep the selected identities" in source
+    assert "continue with verified independent changes" in weekly.casefold()
+    assert "record-local source gap leaves the recurring job enabled" in weekly
+    assert "reload the canonical profile and restage affected records" in skill
+    assert "unrelated still-authorized captures may proceed" in skill
+    assert "destination identity/privacy" in skill
+    assert "write-capable GitHub transport" in skill
+    assert "corrupt payload" in daily and "missing authoritative profile" in daily
+    assert "failed preservation check" in daily
+    assert "resolve a lost response by reading remote state before retrying" in daily.casefold()
+    assert "discard the stale stage, refetch the new base" in daily
+    assert "never force-push" in daily.casefold()
+    assert "obtain explicit confirmation" in restore.casefold()
+    assert "does not establish the current source version" in restore
+    assert "fail the complete publication" not in daily
 
 
 @pytest.mark.parametrize("mode", ["daily", "manual", "weekly"])

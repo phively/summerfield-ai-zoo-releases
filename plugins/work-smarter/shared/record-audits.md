@@ -19,6 +19,16 @@ Treat every persistent-record rewrite as a staged, fail-closed transaction:
 
 On an unexplained omission, changed exact value, semantic uncertainty, duplicate identifier, broken pointer, conflicting authority, inaccessible dependency, failed review, or partial write, leave canonical state unchanged and report the failed check.
 
+## Bounded cleanup review
+
+Use this read-only reconciliation view when a user requests a scoped cleanup review or an audit identifies a possible duplicate, superseded item, or retained history candidate. It produces a bounded proposal; it does not authorize a source rewrite, backup deletion, grant change, or full Memory audit.
+
+1. Independently enumerate candidates within every relevant configured boundary, then join them by scoped identity across canonical indexes, owner records, direct references from canonical records, the current backup manifest, and the canonical permission profile. Resolve provider, container, immutable resource ID, and permalink where available; treat path and filename as recovery metadata. Record eligibility separately from permission. Folder membership, filename matches, prior inclusion, and permission status alone do not confer eligibility or usefulness.
+2. Compare actual candidate content with current authorities and targeted history. Distinguish duplication, superseded claims, unique current context, useful historical reasoning, and unresolved contradiction. A matching hash can support a redundant-copy comparison but cannot establish that history has no value; differing bytes do not by themselves prove that an item remains useful.
+3. Record a bounded proposal with each candidate's scoped identity and location, eligibility, usefulness, current owner and authority, current backup presence, grant status, proposed action, rationale, and uncertainty. Do not create a reference merely to preserve a valueless duplicate. A useful historical reference states its purpose, when to retrieve it, and which authority or supersession limits apply.
+4. Route every proposed source change to the current record owner and apply the existing loss-controlled audit and canonical readback protocol. Route backup removals through Record Backup's authorized removal and destination-preservation checks. Evaluate grant consequences separately against the current canonical permission profile: preserve active per-file grants and approved exceptions, make no grant change by implication, and read back every separately approved change. Do not migrate a grant to another scope.
+5. Report source preservation or edits, current backup scope and removals, permission changes, and pending backup sync separately. A backup-only request does not authorize an unsolicited source rewrite or grant edit. Scoped cleanup may conclude without broader maintenance, but it cannot advance full Memory audit completion metadata; only a completed audit of the full Remember Me file set can do so.
+
 ## Audit ledger
 
 Use schema version `1`. `before_files` and `after_files` must exactly match the validator's recursive Markdown inventories. Each inventory object contains `path`, `bytes`, and `sha256`.

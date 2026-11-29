@@ -305,6 +305,9 @@ def test_invoke_terminates_and_reaps_process_group_on_keyboard_interrupt(tmp_pat
         def __init__(self) -> None:
             self.communicate_calls = 0
 
+        def poll(self):
+            return self.returncode
+
         def communicate(self, *args, **kwargs):
             self.communicate_calls += 1
             if self.communicate_calls == 1:
@@ -312,9 +315,14 @@ def test_invoke_terminates_and_reaps_process_group_on_keyboard_interrupt(tmp_pat
             return None, None
 
     process = InterruptedProcess()
+    def killpg(pid, sig):
+        if sig == 0:
+            raise ProcessLookupError
+        signals.append(sig)
+
     monkeypatch.setattr(runner.subprocess, "Popen", lambda *args, **kwargs: process)
     monkeypatch.setattr(runner.platform_support, "IS_WINDOWS", False)
-    monkeypatch.setattr(runner.os, "killpg", lambda pid, sig: signals.append(sig), raising=False)
+    monkeypatch.setattr(runner.os, "killpg", killpg, raising=False)
 
     result = runner.invoke(["codex"], "prompt", tmp_path, tmp_path / "turn.jsonl", tmp_path / "turn.stderr")
 
@@ -349,6 +357,9 @@ def test_preflight_resolves_relative_output_and_preserves_interrupt_receipt(tmp_
         def __init__(self) -> None:
             self.communicate_calls = 0
 
+        def poll(self):
+            return self.returncode
+
         def communicate(self, *args, **kwargs):
             self.communicate_calls += 1
             if self.communicate_calls == 1:
@@ -356,13 +367,17 @@ def test_preflight_resolves_relative_output_and_preserves_interrupt_receipt(tmp_
             return b"{}", b"interrupted"
 
     process = InterruptedProcess()
+    def killpg(pid, sig):
+        if sig == 0:
+            raise ProcessLookupError
+
     monkeypatch.setattr(runner, "setting_args", fake_setting_args)
     monkeypatch.setattr(runner.subprocess, "Popen", lambda *args, **kwargs: process)
     monkeypatch.setattr(runner.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout="codex test"))
     catalog_calls: list[bool] = []
     monkeypatch.setattr(runner, "model_catalog", lambda: (catalog_calls.append(True) or [{"slug": "model", "visibility": "list"}], None))
     monkeypatch.setattr(runner.platform_support, "IS_WINDOWS", False)
-    monkeypatch.setattr(runner.os, "killpg", lambda pid, sig: None, raising=False)
+    monkeypatch.setattr(runner.os, "killpg", killpg, raising=False)
 
     status = runner.preflight(SimpleNamespace(
         candidate=candidate,

@@ -411,6 +411,54 @@ def test_protected_destination_is_compared_through_both_publication_phases():
     assert result["protected_roots"] == ["separately-managed/jobs"]
 
 
+def test_partial_source_coverage_keeps_destination_preservation_as_a_separate_gate(tmp_path):
+    snapshot, policy, expectations = make_snapshot(tmp_path, ["independent-area"])
+    local = validate(snapshot, policy, expectations)
+    packet = _preservation_packet()
+    protected = preservation.check_preservation(packet)
+    baseline_commit = packet["baseline"]["commit"]
+    content_commit = packet["publications"][0]["commit"]
+    operational_commit = packet["publications"][1]["commit"]
+    receipt = {
+        "schema_version": 1,
+        "run_id": "partial-preserved-run",
+        "mode": "daily",
+        "status": "incomplete",
+        "started_at": "2026-11-01T10:00:00Z",
+        "ended_at": "2026-11-01T10:01:00Z",
+        "snapshot_commit": content_commit,
+        "checks": {"local_snapshot": True, "remote_snapshot": True},
+        "scope": "synthetic selected identities",
+        "exclusions": "separately managed destination files",
+        "history_coverage": "synthetic current-state capture",
+        "coverage_limits": ["one required source remains unavailable"],
+        "current_state_complete": False,
+        "counts": {
+            "records": local["record_count"], "bytes": local["byte_count"],
+            "changed": 1, "deleted": 0,
+        },
+        "discovery": {
+            "listing_calls": 1, "content_reads": local["record_count"],
+            "duplicates": 0, "pointer_cycles": 0, "retries": 1,
+        },
+        "destination_exclusions": ["separately-managed/jobs"],
+        "destination_preservation": {
+            "status": protected["status"],
+            "protected_roots": protected["protected_roots"],
+            "baseline_commit": baseline_commit,
+            "content_commit": content_commit,
+            "operational_commit": operational_commit,
+        },
+    }
+
+    reporting.validate_receipt(receipt, receipt["run_id"])
+
+    assert protected["status"] == "preserved"
+    assert receipt["status"] == "incomplete"
+    assert receipt["checks"]["remote_snapshot"] is True
+    assert not receipt["current_state_complete"]
+
+
 def test_tree_inventory_supports_sha256_repositories():
     assert preservation.check_preservation(_preservation_packet(algorithm="sha256"))["status"] == "preserved"
 
@@ -599,6 +647,38 @@ def test_operational_publication_cannot_change_protected_content():
 
     with pytest.raises(preservation.PreservationError, match="protected destination changed at operational"):
         preservation.check_preservation(packet)
+
+
+@pytest.mark.parametrize("algorithm", ["sha1", "sha256"])
+def test_staged_tree_reuses_excluded_objects_but_binds_every_managed_file(tmp_path, algorithm):
+    root = tmp_path / "stage"
+    managed = root / "records" / "record.txt"
+    managed.parent.mkdir(parents=True)
+    managed.write_bytes(b"validated record")
+    excluded = root / "other" / "protected"
+    excluded.mkdir(parents=True)
+    protected_file = excluded / "prior.txt"
+    protected_file.write_bytes(b"unchanged protected blob")
+    tree, inventory, _ = preservation.hash_snapshot_tree(str(root), "fixture", algorithm)
+    stage = {"tree_id": tree, "inventory": inventory}
+
+    protected_file.unlink()
+    excluded.rmdir()
+    excluded.parent.rmdir()
+    preservation.verify_staged_tree(
+        root, tree, preserved_stage=stage, protected_roots=["other/protected"],
+    )
+    managed.write_bytes(b"different record")
+    with pytest.raises(preservation.PreservationError, match="managed files differ"):
+        preservation.verify_staged_tree(
+            root, tree, preserved_stage=stage, protected_roots=["other/protected"],
+        )
+    changed_tree, _, _ = preservation.hash_snapshot_tree(str(root), "fixture", algorithm)
+    with pytest.raises(preservation.PreservationError, match="changed since validation"):
+        preservation.verify_staged_tree(
+            root, changed_tree,
+            expected_digests={"records/record.txt": hashlib.sha256(b"validated record").hexdigest()},
+        )
 
 
 def _run_preservation_cli(input_path: Path) -> subprocess.CompletedProcess[str]:

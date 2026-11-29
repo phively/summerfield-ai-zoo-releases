@@ -65,6 +65,8 @@ At an authorized write, explicit audit, or consequential use, check the measurab
 
 During an audit, apply the Work Smarter [loss-controlled record-audit protocol](../../shared/record-audits.md#loss-controlled-audits), then the user-record rules in record management. Verify topic ownership, canonical identities, source access, freshness, unresolved conflicts, broken pointers, unnecessary duplication, sensitive-data minimization, and whether the taxonomy still supports targeted retrieval. Propose repairs before making consequential authority or deletion decisions. Never replace the canonical records unless the staged before/after comparison passes; keep the original recoverable until the written state is verified.
 
+For a user-requested bounded cleanup review, follow the [shared reconciliation view](../../shared/record-audits.md#bounded-cleanup-review), the [cleanup handoff contract](../../shared/handoff-contracts.md#remember-me-and-record-backup-bounded-cleanup-handoff), and [record management](references/record-management.md#bounded-cleanup-review). Assess actual content against current authorities and targeted history by scoped identity. Propose useful references with their purpose, retrieval condition, and authority limits; do not turn a review into an automatic write or deletion. Route source edits to the current owner, backup removals to Record Backup, and grant decisions to the canonical profile owner. A bounded cleanup review does not advance `last-audited`; only a completed review of the full Remember Me file set and its required checks does.
+
 ## Protect personal information
 
 - Retain only information with plausible future value.

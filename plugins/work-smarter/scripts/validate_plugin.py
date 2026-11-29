@@ -147,7 +147,7 @@ def validate_record_backup() -> None:
         "GitHub is backup and recovery history only",
         "Discover the configured source scope independently",
         "A retrieval miss is not evidence of deletion",
-        "An on-demand backup uses the daily-sync procedure",
+        "An on-demand incremental backup uses the daily-sync procedure",
         "weekly reconciliation",
         "independent remote read",
         "verified-no-change",

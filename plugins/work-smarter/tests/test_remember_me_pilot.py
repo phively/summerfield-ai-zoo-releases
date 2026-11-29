@@ -214,6 +214,9 @@ def test_launch_turn_terminates_and_reaps_process_group_on_interrupt(tmp_path, m
         def __init__(self):
             self.calls = 0
 
+        def poll(self):
+            return self.returncode
+
         def communicate(self, *args, **kwargs):
             self.calls += 1
             if self.calls == 1:
@@ -223,9 +226,14 @@ def test_launch_turn_terminates_and_reaps_process_group_on_interrupt(tmp_path, m
 
     process = InterruptedProcess()
     signals = []
+    def killpg(pid, sig):
+        if sig == 0:
+            raise ProcessLookupError
+        signals.append((pid, sig))
+
     monkeypatch.setattr(pilot.subprocess, 'Popen', lambda *args, **kwargs: process)
     monkeypatch.setattr(pilot.platform_support, 'IS_WINDOWS', False)
-    monkeypatch.setattr(pilot.os, 'killpg', lambda pid, sig: signals.append((pid, sig)), raising=False)
+    monkeypatch.setattr(pilot.os, 'killpg', killpg, raising=False)
     root = tmp_path / 'trial'
     root.mkdir()
 

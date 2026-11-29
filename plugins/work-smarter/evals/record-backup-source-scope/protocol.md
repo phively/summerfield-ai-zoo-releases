@@ -8,9 +8,9 @@ Issue [#34](https://github.com/phively/summerfield-ai-zoo/issues/34) and the use
 
 When Issue #34 or an owned contract changes, update only affected synthetic cases and expected traces, check that the criteria still apply, and rerun the corresponding helper and mode regressions. Keep earlier protocol versions and actual trial evidence under their original identities. The fixture contains no user records, provider tokens, external publication, or real personal data.
 
-## Evaluation status
+## Pilot requirements
 
-The deterministic offline flow pilot is executable through `pytest` and `fixtures.py`. The clean-context, model-assisted behavior pilot is **pending** because this repository test environment does not provide an agent runner with captured stub-provider operations and retrievable per-case outputs. Do not treat helper success as evidence that the skill itself activated or used tools correctly. The rubric below remains provisional until a feasible clean-context route captures actual operations, exit statuses, complete outputs, and local artifacts.
+Use `pytest` and `fixtures.py` for the deterministic offline flow. Keep the rubric provisional until this protocol's own clean-context, model-assisted pilot captures actual operations, exit statuses, complete outputs, and local artifacts. Deterministic helper checks and results from other evaluations cannot establish that this protocol's eligibility, authorization, and receipt cases passed.
 
 Before freezing it, run a bounded pilot with one compliant control and controls that violate eligibility, permission, and receipt-verification gates. The compliant control must pass every applicable gate; each violating control must fail its named gate. Preserve each prompt and fixture hash, candidate revision/hash, requested and observed model/settings, tool operations and status, complete output, score evidence, and artifact retrieval. Diagnose missing telemetry or runner failures before revising criteria. A failed or missing run supplies no behavioral pass/fail evidence.
 

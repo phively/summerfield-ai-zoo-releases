@@ -43,20 +43,54 @@ def source_packet():
     designated = identity("designated-reference")
     unrelated = identity("xfinity-neighbor")
     frozen = identity("old-root-mirror")
+    archived_artwork = identity("archived-artwork")
+    excluded_artifact = identity("excluded-artifact")
+    protected_provider_file = {
+        "source_provider": "protected-fixture",
+        "source_container": "personal",
+        "source_id": "protected-provider-file",
+    }
     return {
         "schema_version": 1,
         "profile": profile,
+        "candidate_enumeration": {"complete": True, "gaps": []},
         "canonical_records": [{
             **canonical, "owner": "remember-me", "evidence_reference": "fixture-index-entry",
         }],
-        "canonical_mentions": [{
-            "from": canonical, "reference": "salary-file.md", "state": "resolved", "targets": [salary],
-        }],
+        "canonical_mentions": [
+            {
+                "from": canonical, "reference": "salary-file.md", "state": "resolved",
+                "targets": [salary], "purpose": "direct-support",
+            },
+            {
+                "from": canonical, "reference": "Imported from an archive",
+                "state": "resolved", "targets": [archived_artwork], "purpose": "provenance",
+            },
+            {
+                "from": canonical, "reference": "/device/local/diagnostic.log",
+                "state": "out-of-scope", "targets": [], "purpose": "device-local",
+            },
+            {
+                "from": canonical, "reference": "archive/old-cover.png",
+                "state": "not-found", "targets": [], "purpose": "superseded-name",
+            },
+            {
+                "from": canonical, "reference": "excluded-artifact.bin",
+                "state": "resolved", "targets": [excluded_artifact],
+                "purpose": "explicitly-excluded",
+            },
+            {
+                "from": canonical, "reference": "protected-provider-file",
+                "state": "resolved", "targets": [protected_provider_file],
+                "purpose": "protected-provider",
+            },
+        ],
         "user_designations": [{
             **designated, "designation_reference": "fixture-user-designation",
         }],
-        "excluded": [],
-        "candidates": [profile, canonical, salary, designated, unrelated, frozen],
+        "excluded": [excluded_artifact],
+        "candidates": [profile, canonical, salary, designated, unrelated, frozen,
+                       archived_artwork, excluded_artifact, protected_provider_file],
     }
 
 
@@ -86,8 +120,12 @@ def run_synthetic_flow(mode, root):
         raise ValueError("mode must be daily, manual, or weekly")
     selected = scope.select_sources(source_packet())
     selected_by_id = {item["identity"]["source_id"]: item for item in selected["selected"]}
+    if not selected["complete"]:
+        raise AssertionError(f"synthetic source scope is incomplete: {selected['coverage_gaps']}")
     if "xfinity-neighbor" in selected_by_id:
         raise AssertionError("unreferenced same-topic neighbor entered selected scope")
+    if {"archived-artwork", "excluded-artifact", "protected-provider-file"} & set(selected_by_id):
+        raise AssertionError("non-supporting mention entered selected scope")
 
     staged_rows = []
     for source_id, item in sorted(selected_by_id.items()):

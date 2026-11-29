@@ -76,6 +76,64 @@ class ManualVerificationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "failed recovery drill"):
                     reporting.validate_receipt(value | {"checks": value["checks"] | {key: False}}, "weekly-1")
 
+    def test_old_remote_reuse_does_not_make_stale_capture_or_restore_complete(self):
+        reporting_spec = importlib.util.spec_from_file_location("reporting", path.with_name("reporting.py"))
+        reporting = importlib.util.module_from_spec(reporting_spec)
+        reporting_spec.loader.exec_module(reporting)
+        prior_version = self.entry | {"source_version": 7}
+        self.assertFalse(
+            self.check(entry=prior_version, record=self.record | {"source_version": 8})
+        )
+        counts = {
+            "captured": 0, "deferred-dependent": 0, "newly-blocked": 0,
+            "stale-retained": 1, "stored-only": 0, "unchanged": 0,
+            "unselected-retained": 0, "owner-removed": 0,
+        }
+        value = {
+            "schema_version": 1, "run_id": "weekly-partial-run", "mode": "weekly",
+            "status": "incomplete", "started_at": "2026-10-18T01:00:00Z",
+            "ended_at": "2026-10-18T01:01:00Z", "snapshot_commit": "a" * 40,
+            "checks": {
+                "local_snapshot": True, "remote_snapshot": True,
+                "manual_verification_reuse": True, "recovery_policy_satisfied": True,
+                "full_latest_restore": False,
+            },
+            "scope": "fixture", "exclusions": "fixture", "history_coverage": "observed",
+            "coverage_limits": ["one existing source remains stale-retained"],
+            "current_state_complete": False,
+            "capture_coverage": {
+                "version": 1, "selection_complete": True, "coverage_complete": False,
+                "selected_count": 1, "required_reference_gaps": 0,
+                "unknown_identity_reference_gaps": 0, "outcome_counts": counts,
+                "outcomes": [{"display_reference": "record-0123456789abcdef",
+                              "status": "stale-retained"}],
+                "prior_identity_state": "verified", "prior_identity_references": [],
+                "content_change_required": True,
+                "age_seconds": {
+                    "known_source_change": [], "first_observed_lower_bound": [],
+                    "unknown": 1,
+                },
+            },
+            "counts": {"records": 1, "bytes": 3, "changed": 0, "deleted": 0},
+            "discovery": {
+                "listing_calls": 1, "content_reads": 1, "duplicates": 0,
+                "pointer_cycles": 0, "retries": 1,
+            },
+            "repaired_items": [], "unrecoverable_gaps": [],
+            "source_access_limits": ["one source is inaccessible"],
+            "restore_test": "Changed content read back; full latest restore failed.",
+        }
+
+        reporting.validate_receipt(value, "weekly-partial-run")
+        with self.assertRaisesRegex(
+            ValueError,
+            "cannot claim complete current state with incomplete capture coverage",
+        ):
+            reporting.validate_receipt(
+                value | {"status": "verified", "current_state_complete": True},
+                "weekly-partial-run",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
