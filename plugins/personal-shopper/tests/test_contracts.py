@@ -316,3 +316,17 @@ def test_u3_fixtures_cover_record_resolution_and_truthful_write_recovery() -> No
     audit = cases["U3-narrow-update-audit"]["expected"]
     assert audit["adjacent_native_properties_preserved"] is True
     assert audit["partial_snapshot_authorizes_cleanup"] is False
+
+
+def test_phased_estimate_accounts_for_rework_without_double_counting() -> None:
+    project = read(SKILL_ROOT / "references" / "project-costs.md")
+    cost_basis = project.split("## Establish the project and cost basis", 1)[1].split("\n## ", 1)[0].lower()
+    # Keep the rework decision in ordinary cost intake, where it applies even without a forecast.
+    for rule in (
+        "later phase",
+        "changing the sequence",
+        "mark unknown costs",
+        "count enabling work once",
+        "show potential avoided rework separately",
+    ):
+        assert rule in cost_basis

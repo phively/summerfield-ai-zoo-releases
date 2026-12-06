@@ -8,6 +8,8 @@ Identify the proposed work, location and responsible jurisdiction, scope and sca
 
 Keep the ordinary cost build-up separate from an outside-view forecast. Classify each component as a supplied quote, observed fee, estimate, conditional amount, or unknown, with source and date. Count charges once using [pricing and allocation](pricing-and-allocation.md). Where only some costs are known, return a useful partial subtotal and explicit unknowns rather than an invented all-in total.
 
+For phased work, identify what a later phase would have to remove, reopen, or redo. Where changing the sequence or doing enabling work now could avoid that rework, explain the dependency, the future choice it preserves, and the incremental cost if supported. Mark unknown costs explicitly. Count enabling work once, checking the base quote for overlap. Show potential avoided rework separately from costs included in the estimate.
+
 ## Research applicable permits and fees
 
 Find the responsible authority's current official rules and fee schedule for that location and work. Establish the jurisdiction, permit or trade category, effective date, applicable valuation or other inputs, formula or tiers, minimum charges, and included or separate reviews and inspections. Identify possible utility or other authority charges separately when relevant. An older third-party article does not override a current applicable official schedule. A newer date alone does not establish that a schedule covers this jurisdiction or project category.

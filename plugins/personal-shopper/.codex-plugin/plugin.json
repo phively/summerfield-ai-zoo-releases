@@ -1,7 +1,7 @@
 {
   "name": "personal-shopper",
   "version": "1.1.0",
-  "description": "Compare products and services, research contractor qualifications and project costs, and build package-aware grocery lists with saved shopping context.",
+  "description": "Compare products, services and contractors, research project costs and phased work, build grocery lists, and apply and verify requested OurGroceries edits.",
   "author": {
     "name": "Paul Hively"
   },
@@ -9,7 +9,7 @@
   "interface": {
     "displayName": "Personal Shopper",
     "shortDescription": "Compare products, services, project costs and groceries",
-    "longDescription": "Compare products, services, and contractors against user needs, scope, qualifications, fit, and current evidence. Research applicable official permit fees and project costs, using comparable completed outcomes for reference-class forecasts when supported. Preserve scoped shopping records and the full approved meal-plan grocery workflow.",
+    "longDescription": "Compare products, services, and contractors against user needs, scope, qualifications, fit, and current evidence. Research applicable official permit fees and project costs, using comparable completed outcomes for reference-class forecasts when supported. Preserve scoped shopping records and the full approved meal-plan grocery workflow. Apply explicitly requested OurGroceries list edits and verify the resulting list.",
     "developerName": "Paul Hively",
     "category": "Shopping",
     "capabilities": [

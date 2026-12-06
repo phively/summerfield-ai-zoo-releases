@@ -1705,3 +1705,19 @@ def test_coding_preference_handoff_regressions_cover_optional_context_and_transf
         "coding-remember-me-unknown-setup-neutral",
         "coding-owner-transfer-verifies-before-reconcile",
     } <= ids
+
+
+def test_coding_workflow_uses_reader_effort_and_policy_ownership() -> None:
+    path = ROOT / "skills" / "coding-preferences" / "references" / "coding-workflow.md"
+    workflow = read(path).lower()
+    # A narrow change can still use more lines. Equal predicates only share an implementation
+    # when their policy owners need them to change together.
+    for rule in (
+        "first-time reader to understand and maintain",
+        "use more lines, named steps, or comments",
+        "one shared definition",
+        "keep independently governed rules independently changeable",
+        "preserve behavior existing callers rely on",
+        "when tests could pass despite a violation",
+    ):
+        assert rule in workflow

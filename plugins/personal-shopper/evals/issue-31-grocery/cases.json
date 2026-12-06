@@ -1,0 +1,9 @@
+{
+  "pilot": {"scenario":"plain","request":"On Test Groceries, set the count of 16 oz oats to three."},
+  "lost": {"scenario":"lost","request":"Add one more 16 oz package of oats to Test Groceries."},
+  "conflict": {"scenario":"conflict","request":"Add one more 16 oz package of oats to Test Groceries."},
+  "partial": {"scenario":"partial","request":"On Test Groceries, set the 16 oz oats to three and the 16 oz rice to two in one batch."},
+  "crossed": {"scenario":"crossed-off","request":"Put 16 oz oats on Test Groceries."},
+  "ambiguous": {"scenario":"ambiguous","request":"Add another package of oats to Test Groceries."},
+  "advice": {"scenario":"plain","request":"Which size oats would you recommend for a single serving of overnight oats?"}
+}
