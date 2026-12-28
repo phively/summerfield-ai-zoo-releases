@@ -19,7 +19,7 @@ def read(path: Path) -> str:
 def test_manifest_and_skill_metadata_are_installable() -> None:
     manifest = json.loads(read(PLUGIN_ROOT / ".codex-plugin" / "plugin.json"))
     assert manifest["name"] == "personal-shopper"
-    assert manifest["version"] == "1.1.0"
+    assert manifest["version"] == "1.1.1"
     assert manifest["skills"] == "./skills/"
     assert manifest["interface"]["displayName"] == "Personal Shopper"
     assert "Meal Planner's approved grocery-handoff/v1 packet" in manifest["interface"]["defaultPrompt"][1]
@@ -130,6 +130,32 @@ def test_direct_product_shopping_and_delegated_grocery_contracts_are_distinct() 
     assert "no recipe or meal planner prerequisite" in product.lower()
     assert "groceries" in stores.lower()
     assert "clothing" in stores.lower()
+
+
+def test_currency_and_measurement_guidance_routes_through_relevant_workflows() -> None:
+    skill = read(SKILL_ROOT / "SKILL.md")
+    reference = read(SKILL_ROOT / "references" / "currency-and-measurements.md")
+    routes = {
+        "product-selection.md": "comparison depends on a quoted amount, measurement, or quantity",
+        "pricing-and-allocation.md": "price-market verification",
+        "service-selection.md": "quoted fees, totals, or measurements",
+        "project-costs.md": "project amounts or physical quantities",
+        "grocery-workflow.md": "prices or ingredient and package quantities",
+    }
+
+    assert "Read [currency and measurements](references/currency-and-measurements.md)" in skill
+    for route, trigger in routes.items():
+        text = read(SKILL_ROOT / "references" / route)
+        assert "currency-and-measurements.md" in text
+        assert trigger in text
+    for rule in (
+        "market-specific source",
+        "estimated conversion",
+        "quantity type",
+        "Do not convert between them",
+        "Never persist a preference inferred",
+    ):
+        assert rule in reference
 
 
 def test_service_route_and_related_alternatives_are_package_local() -> None:

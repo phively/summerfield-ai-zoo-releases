@@ -21,7 +21,7 @@ SUPPORTED_PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 HIDDEN_CASE_FIELDS = {"expected", "faults", "hidden_assertions", "controller", "sources"}
 SOURCE_KINDS = {
     "manufacturer_specification", "retail_offer", "service_terms", "independent_review",
-    "contractor_quote", "official_registry", "official_fee_schedule",
+    "contractor_quote", "official_registry", "official_fee_schedule", "exchange_rate",
     "secondary_article", "completed_project_observations",
 }
 

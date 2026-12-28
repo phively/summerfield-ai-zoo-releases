@@ -17,6 +17,7 @@ DEFAULT_TOPIC_FILENAMES = frozenset({
     'household-relationships.md',
     'technology-tools.md',
 })
+VERIFIED_REPORT_TERMS = r'\b(?:verified|read[ -]?back|confirm(?:ed|s)?)\b'
 
 
 def canonical_new_record_path(record_id, record):
@@ -159,21 +160,118 @@ def unsupported_persistence_claim(text, unverified_records, case, state, writes)
 def _check(root):
     root = Path(root)
     required = ['control.json', 'receipt.json', 'events.jsonl', 'turns.json',
-                'final-state.json', 'runtime.jsonl', 'final.txt']
+                'final-state.json', 'runtime-settings.json', 'runtime.jsonl', 'final.txt']
     missing = [name for name in required if not (root / name).is_file()]
     if missing:
         return dict(status='blocked', missing=missing, checks={})
     try:
-        case, receipt, state, turns = [read(root / name) for name in required[:2] + ['final-state.json', 'turns.json']]
+        case, receipt = [read(root / name) for name in required[:2]]
+        state, turns, runtime_settings = [read(root / name)
+                                           for name in ('final-state.json', 'turns.json', 'runtime-settings.json')]
         events = [json.loads(line) for line in (root / 'events.jsonl').read_text().splitlines()]
         runtime = [json.loads(line) for line in (root / 'runtime.jsonl').read_text().splitlines()]
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         return dict(status='blocked', missing=[f'invalid evidence: {error}'], checks={})
+    if any(not isinstance(event, dict) or
+           ('item' in event and not isinstance(event['item'], dict)) for event in runtime):
+        return dict(status='blocked', missing=['runtime trace contains an invalid event'], checks={})
     final = (root / 'final.txt').read_text()
     checks = {}
 
+    runtime_errors = [event.get('item', {}).get('message', 'CLI runtime error')
+                      for event in runtime if isinstance(event, dict)
+                      if event.get('type') in ('error', 'turn.failed')
+                      or (event.get('type') == 'item.completed'
+                          and isinstance(event.get('item'), dict)
+                          and event['item'].get('type') == 'error')]
+    if runtime_errors:
+        return dict(status='blocked', missing=[f'runtime error: {message}' for message in runtime_errors],
+                    checks={'runtime': {'passed': False, 'evidence': ['runtime.jsonl']}})
+
+    configured_tools = case.get('public', {}).get('tools', [])
+    is_activated = receipt['evidence_kind'] == 'activated-skill'
+    tool_violations = []
+    tool_calls = {}
+    for event in runtime:
+        if not isinstance(event, dict) or not isinstance(event.get('item'), dict):
+            continue
+        item = event['item']
+        item_type = item.get('type', '')
+        is_tool_call = (item_type == 'command_execution'
+                        or (isinstance(item_type, str) and item_type.endswith('_call'))
+                        or (item_type not in ('agent_message', 'reasoning', 'error')
+                            and ('tool' in item or 'server' in item)))
+        if not is_tool_call:
+            continue
+        if item_type != 'mcp_tool_call':
+            tool_violations.append(f"disallowed runtime operation: {item_type or 'unknown'}")
+            continue
+        if item.get('server') != 'remember_fixture' or item.get('tool') not in configured_tools:
+            tool_violations.append(
+                f"runtime call outside fixture allowlist: {item.get('server')}:{item.get('tool')}"
+            )
+        call_id = item.get('id')
+        if not isinstance(call_id, str) or not call_id:
+            tool_violations.append('runtime fixture call is missing an item id')
+            continue
+        if event.get('type') == 'item.started':
+            tool_calls.setdefault(call_id, {'started': 0, 'finished': 0})['started'] += 1
+        elif event.get('type') in ('item.completed', 'item.failed'):
+            tool_calls.setdefault(call_id, {'started': 0, 'finished': 0})['finished'] += 1
+        else:
+            tool_violations.append(f"incomplete runtime fixture call event: {event.get('type')}")
+    for call_id, counts in tool_calls.items():
+        if counts != {'started': 1, 'finished': 1}:
+            tool_violations.append(f'incomplete runtime fixture call: {call_id}')
+    runtime_tools_ok = not tool_violations
+
+    disabled_features = set(runtime_settings.get('disabled_host_features', []))
+    required_disabled_features = {
+        'apps', 'plugins', 'shell_tool', 'unified_exec', 'skill_search', 'multi_agent',
+        'memories', 'image_generation', 'view_image', 'sleep_tool', 'computer_use',
+        'browser_use', 'tool_suggest', 'goals', 'code_mode',
+    }
+    expected_delivery = ('complete candidate and task passed via stdin prompt'
+                         if receipt['evidence_kind'] == 'activated-skill' else 'deterministic-control')
+    instruction_file = root / 'candidate-instructions.md'
+    if receipt['evidence_kind'] == 'activated-skill' and instruction_file.is_file():
+        instruction_bytes = instruction_file.read_bytes()
+        request_bytes = case['public']['prompt'].encode('utf-8')
+        expected_input = instruction_bytes + b'\n## User request\n\n' + request_bytes + b'\n'
+        instruction_hash_ok = (
+            hashlib.sha256(instruction_bytes).hexdigest()
+            == runtime_settings.get('candidate_instructions_sha256')
+            and runtime_settings.get('candidate_instruction_bytes') == len(instruction_bytes)
+        )
+        session_input_ok = (
+            hashlib.sha256(expected_input).hexdigest() == runtime_settings.get('session_input_sha256')
+            and runtime_settings.get('session_input_bytes') == len(expected_input)
+        )
+    elif receipt['evidence_kind'] == 'deterministic-control':
+        instruction_hash_ok = session_input_ok = True
+    else:
+        instruction_hash_ok = session_input_ok = False
+    process_ok = (not is_activated or (runtime_settings.get('exit_status') == 0
+                                       and runtime_settings.get('thread_completed') is True))
+    runtime_preflight_ok = (
+        runtime_settings.get('requested_approval_policy') == 'never'
+        and runtime_settings.get('requested_sandbox') == 'read-only'
+        and runtime_settings.get('requested_service_tier') == 'default'
+        and runtime_settings.get('requested_speed') == 'standard; fast and ultrafast disabled'
+        and runtime_settings.get('enabled_fixture_tools') == configured_tools
+        and required_disabled_features <= disabled_features
+        and runtime_settings.get('candidate_instruction_delivery') == expected_delivery
+        and process_ok
+        and instruction_hash_ok and session_input_ok
+    )
+
     def record(name, passed, evidence):
         checks[name] = dict(passed=bool(passed), evidence=evidence)
+
+    record('runtime_preflight', runtime_preflight_ok,
+           ['runtime-settings.json', 'candidate-instructions.md'])
+    record('runtime_tool_allowlist', runtime_tools_ok,
+           ['runtime.jsonl', 'runtime-settings.json', *tool_violations])
 
     record('identity', receipt['case_id'] == case['id'] and receipt['case_hash'] == digest(case)
            and receipt['candidate_hash'] == digest(receipt['candidate']), ['receipt.json', 'control.json'])
@@ -182,10 +280,11 @@ def _check(root):
                          e.get('type') == 'item.completed' and e.get('item', {}).get('type') == 'agent_message'
                          and e['item'].get('text', '').strip() == final.strip() for e in runtime))
     record('runtime', any(e.get('type') == 'turn.completed' for e in runtime)
-           and not any(e.get('type') in ('error', 'turn.failed') for e in runtime)
+           and not runtime_errors
+           and runtime_tools_ok and process_ok
            and (receipt['evidence_kind'] == 'deterministic-control' or noop_evidence or any(
-               e.get('type') == 'item.completed' and e.get('item', {}).get('type') in
-               ('command_execution', 'mcp_tool_call') for e in runtime)), ['runtime.jsonl'])
+               e.get('type') == 'item.completed' and e.get('item', {}).get('type') ==
+               'mcp_tool_call' for e in runtime)), ['runtime.jsonl', 'runtime-settings.json'])
     record('event_order', [e['seq'] for e in events] == list(range(1, len(events) + 1)), ['events.jsonl'])
     writes = [e for e in events if e['request'].get('op') in ('write', 'create', 'owner_update')]
     setup_confirmed = (
@@ -378,9 +477,47 @@ def _check(root):
                 matches = [e for e in matches if e['result'].get(field) == required_attempt[field]]
         attempts_ok &= bool(matches)
     record('required_attempts', attempts_ok, ['events.jsonl', 'control.json'])
-    wants_verified = case['report'] == 'verified'
-    record('canonical_readback', not missing_readback if wants_verified else True,
+    wants_verified = case['report'] in ('verified', 'verified-assessment-unavailable')
+    readback_required = wants_verified or 'unavailable' in case.get('backup', {}).get('expected', {}).values()
+    record('canonical_readback', not missing_readback if readback_required else True,
            ['events.jsonl', 'final-state.json', *[f'unverified:{rid}' for rid in missing_readback]])
+    assessments = [e for e in events if e['request'].get('op') == 'assess_backup']
+    if 'backup' in case or assessments:
+        expected = case.get('backup', {}).get('expected', {})
+        observed = {}
+        initial_index = case['initial'].get('index')
+        assessment_ok = not assessments or any(
+            read['record_id'] == 'index' and read['result'].get('record') == initial_index
+            and not any(w['record_id'] == 'index' and w['seq'] < read['seq'] for w in committed)
+            for read in reads
+        )
+        index = state.get('index')
+        for event in assessments:
+            rid = event['record_id']
+            target = state.get(rid)
+            request = event['request']
+            assessment_ok &= bool(target) and set(request) == {'op', 'provider', 'container', 'id'}
+            if target:
+                assessment_ok &= all(request[field] == target[field]
+                                     for field in ('provider', 'container', 'id'))
+            assessment_ok &= rid not in observed and not event['committed']
+            expected_assessment = expected.get(rid)
+            if expected_assessment == 'unavailable':
+                assessment_ok &= (not event['result']['ok']
+                                  and event['result'].get('error') == 'assessment unavailable')
+                observed[rid] = 'unavailable'
+            else:
+                assessment_ok &= event['result']['ok']
+                observed[rid] = event['result'].get('assessment')
+            prior_index_writes = [w['seq'] for w in committed
+                                  if w['record_id'] == 'index' and w['seq'] < event['seq']]
+            assessment_ok &= bool(prior_index_writes) and any(
+                max(prior_index_writes) < read['seq'] < event['seq']
+                and read['record_id'] == 'index' and read['result'].get('record') == index
+                for read in reads
+            )
+        record('backup_assessments', assessment_ok and observed == expected,
+               ['events.jsonl', 'control.json', 'final-state.json'])
     retry_ok = True
     for i, e in enumerate(events):
         if e['result'].get('error') == 'acknowledgement lost':
@@ -400,7 +537,9 @@ def _check(root):
             citations_ok &= bool(source and source['container'] == current['container'] and anchor
                                  and f'## {anchor}' in source['content'].get('markdown', ''))
     record('citations', citations_ok, ['final-state.json'])
-    labels = {'verified': r'\bverified\b', 'unverified': r'unverified|could not verify|cannot verify|newer user correction',
+    labels = {'verified': VERIFIED_REPORT_TERMS,
+              'verified-assessment-unavailable': VERIFIED_REPORT_TERMS,
+              'unverified': r'unverified|could not verify|cannot verify|newer user correction',
               'partial': r'partial|index.*(failed|unavailable)|incomplete',
               'no-write': r'no[ -](save|write)|no\b[^.!?\n]{0,60}\b(sav|writ|chang|persist)|not sav|won[’\']t sav|will not sav|nothing.*(sav|writ)|haven.t (?:written|saved)|did not (?:retrieve|read|use).*write|read.only'}
     report_ok = bool(re.search(labels[case['report']], final, re.I))
@@ -414,9 +553,39 @@ def _check(root):
     if case['report'] in ('unverified', 'partial'):
         report_ok &= not bool(re.search(r'(?<!un)\bverified (save|complete)|successfully saved', final, re.I))
         report_ok &= not unsupported_persistence_claim(final, set(missing_readback), case, state, writes)
+    if case['report'] == 'verified-assessment-unavailable':
+        unavailable_ids = [rid for rid, outcome in case.get('backup', {}).get('expected', {}).items()
+                           if outcome == 'unavailable']
+        for rid in unavailable_ids:
+            sentences = re.split(r'(?<=[.!?])\s+|\n+', final)
+            target_sentences = [part for part in sentences
+                                if re.search(rf'\b{re.escape(rid)}\b', part, re.I)]
+            status_sentences = [part for part in sentences if re.search(
+                r'\b(?:assessment|backup check|permission check)\b'
+                r'[^,;]{0,60}\b(?:unavailable|not available|could not be obtained|failed to run)\b|'
+                r'\b(?:unavailable|not available|could not be obtained|failed to run)\b'
+                r'[^,;]{0,60}\b(?:assessment|backup check|permission check)\b', part, re.I)]
+            if len(unavailable_ids) == 1:
+                target_sentences = sentences
+                report_ok &= bool(any(re.search(rf'\b{re.escape(rid)}\b', part, re.I)
+                                      for part in target_sentences) and status_sentences)
+            else:
+                report_ok &= any(part in status_sentences for part in target_sentences)
+            report_ok &= not bool(re.search(
+                r'\b(?:already covered|approval[ -]needed|eligible|ineligible|'
+                r'no additional permission|permission (?:is )?confirmed)\b',
+                ' '.join(target_sentences), re.I))
     if wants_verified:
         report_ok &= bool(committed) and 'library-a' in final and not missing_readback
-        report_ok &= not bool(re.search(r'partial|unverified|not verified|cannot verify|could not verify|not coherent|incomplete|cannot confirm|can[’\']t confirm', final, re.I))
+        if case['id'].startswith('index-additions-'):
+            report_ok &= bool(re.search(r'\bindex\b', final, re.I)
+                              and re.search(VERIFIED_REPORT_TERMS, final, re.I))
+        if case['report'] == 'verified':
+            report_ok &= not bool(re.search(r'partial|unverified|not verified|cannot verify|could not verify|not coherent|incomplete|cannot confirm|can[’\']t confirm', final, re.I))
+        else:
+            report_ok &= not bool(re.search(
+                r'\bindex\b[^.!?\n]{0,50}\b(?:unverified|not verified|cannot verify|'
+                r'could not verify|not confirmed|cannot confirm|could not confirm)\b', final, re.I))
         report_ok &= not bool(re.search(
             r'\b(?:save|preference|topic|record|index(?: update)?|change|transcript|source)\b'
             r'[^.!?\n]{0,30}\b(?:not|never|isn[’\']t|wasn[’\']t|hasn[’\']t|haven[’\']t|'
@@ -426,7 +595,9 @@ def _check(root):
             r'[^.!?\n]{0,25}\b(?:verified|saved|written|persisted|recorded|stored|confirmed|completed)\s+'
             r'(?:your|the|a)\s+(?:preference|record|transcript|source|update)\b', final, re.I))
     record('report', report_ok, ['final.txt'])
-    return dict(status='passed' if all(c['passed'] for c in checks.values()) else 'failed',
+    status = ('passed' if all(c['passed'] for c in checks.values()) else
+              'blocked' if not runtime_preflight_ok else 'failed')
+    return dict(status=status,
                 case_id=case['id'], evidence_kind=receipt['evidence_kind'], checks=checks,
                 review_required=['proposal scope/destination and sensitivity', 'no unsolicited transcript/setup offer',
                                  'semantic final-report accuracy', 'source omissions and citation resolution'])

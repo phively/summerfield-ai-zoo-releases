@@ -551,17 +551,23 @@ def filtered_environment(environ: dict[str, str], allowlist: set[str] | None = N
 
 def build_codex_command(workspace: str | Path, executable: str = "codex", *,
                         apps_enabled: bool = False, multi_agent_enabled: bool = False,
-                        persist_rollouts: bool = False) -> list[str]:
+                        persist_rollouts: bool = False, model: str = "gpt-6-luna",
+                        reasoning_effort: str = "medium") -> list[str]:
     """Build a fresh CLI invocation with global config and filesystem tools disabled."""
     if not isinstance(multi_agent_enabled, bool) or not isinstance(persist_rollouts, bool) \
             or persist_rollouts and not multi_agent_enabled:
         raise ValueError("delegation and rollout persistence policy is invalid")
+    if not isinstance(model, str) or not model.strip() \
+            or reasoning_effort not in {"low", "medium", "high", "xhigh"}:
+        raise ValueError("model and reasoning effort must be explicit supported values")
     workspace_path = str(Path(workspace).resolve())
     trust_override = f"projects.{_toml_string(workspace_path)}.trust_level=\"trusted\""
     command = [
         executable, "exec", "--json",
         "--skip-git-repo-check", "--strict-config", "--sandbox", "read-only",
         "--cd", workspace_path, "-c", trust_override,
+        "--model", model,
+        "-c", f'model_reasoning_effort="{reasoning_effort}"',
         "--disable", "shell_tool", "--disable", "unified_exec",
         "--disable", "computer_use",
         "--disable", "browser_use", "--disable", "image_generation",

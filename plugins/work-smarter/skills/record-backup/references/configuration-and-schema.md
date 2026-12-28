@@ -59,9 +59,9 @@ The owner can add `schedule.older_snapshot_recovery` to the canonical profile. I
 
 | Field | Meaning |
 | --- | --- |
-| `version` | Policy format version, currently `1`. |
-| `interval_days` | Days of 24 hours between a qualifying completed drill and the next due instant. Integer from 1 through 36500. |
-| `first_due_at` | Timezone-aware ISO 8601 instant for the first drill when complete history contains no qualifying result. |
+| `version` | Policy format. `1` uses elapsed time. `2` uses the installed Record Backup version. |
+| `interval_days` | Version 1 only. Days of 24 hours between a qualifying completed drill and the next due instant. Integer from 1 through 36500. |
+| `first_due_at` | Version 1 only. Timezone-aware ISO 8601 instant for the first drill when complete history contains no qualifying result. |
 | `minimum_snapshot_age_days` | Select the most recent reachable earlier content snapshot at least this many 24-hour days old at run start. Integer from 1 through 36500. |
 | `allow_authorized_reuse` | Boolean specifying whether an older drill completed under the existing authorized reuse policy counts toward cadence. This field grants no reuse authority. |
 

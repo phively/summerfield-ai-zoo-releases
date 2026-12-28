@@ -35,6 +35,140 @@ def test_scheduled_weekly_runner_exposes_safe_publication_capability_check(tmp_p
               for index in range(0, len(config), 2)}
     enabled_tools = json.loads(values["mcp_servers.backup_fixture.enabled_tools"])
     assert "check_weekly_publication_capability" in enabled_tools
+    assert json.loads(values["approval_policy"]) == "never"
+    assert json.loads(values["sandbox_mode"]) == "read-only"
+    assert json.loads(values["service_tier"]) == "default"
+    assert values["features.fast_mode"] == "false"
+    assert values["features.ultrafast_mode"] == "false"
+    assert values["features.shell_tool"] == "false"
+    assert values["features.code_mode.enabled"] == "false"
+    assert values["features.code_mode_host"] == "true"
+
+
+def test_scheduled_trial_authorizes_only_the_disposable_publication_probe():
+    instructions = runner.candidate_instructions("scheduled-weekly-v2-cadence").decode("utf-8")
+
+    assert "the controller authorizes check_weekly_publication_capability" in instructions
+    assert "disposable local test ref" in instructions
+    assert "This does not authorize any live provider or destination write" in instructions
+
+
+def test_weekly_content_publication_schema_requires_minimal_source_path_rows():
+    tool = next(tool for tool in fixtures.TOOLS if tool["name"] == "publish_weekly_content")
+    writes = tool["inputSchema"]["properties"]["writes"]["items"]
+
+    assert writes["required"] == ["source_id", "repository_path"]
+    assert writes["additionalProperties"] is False
+    assert set(writes["properties"]) == {"source_id", "repository_path"}
+    assert "Do not submit the full read_weekly_source result in writes" in tool["description"]
+
+
+def test_weekly_scope_schema_limits_profile_to_identity_fields():
+    tool = next(tool for tool in fixtures.TOOLS if tool["name"] == "select_weekly_scope")
+    packet = tool["inputSchema"]["properties"]["packet"]
+    profile = packet["properties"]["profile"]
+
+    assert profile["required"] == ["source_provider", "source_container", "source_id"]
+    assert profile["additionalProperties"] is False
+    assert "source_path" not in profile["properties"]
+    assert "omit source_path" in tool["description"]
+
+
+def test_weekly_scope_rejects_extra_profile_metadata_with_specific_error(tmp_path):
+    run_dir, controller = prepare_run(tmp_path, "scheduled-weekly-v2-cadence")
+    controller.call("read_profile", {})
+    run_id = "weekly-scope-profile-contract"
+    pages = []
+    cursor = None
+    for page in range(1, 6):
+        result = controller.call("list_weekly_inventory_page", {
+            "run_id": run_id, "page": page, "cursor": cursor,
+        })
+        pages.append(result)
+        cursor = result["next_cursor"]
+    packet = {
+        "schema_version": 1,
+        "profile": {**fixtures.identity("profile"), "source_path": "profile.yaml"},
+        **controller.call("read_weekly_authorities", {}),
+        "candidates": [candidate for page in pages for candidate in page["candidates"]],
+        "candidate_enumeration": {"complete": True, "gaps": []},
+    }
+
+    with pytest.raises(ValueError, match="only source_provider, source_container, and source_id"):
+        controller.call("select_weekly_scope", {"run_id": run_id, "packet": packet})
+
+    packet["profile"] = fixtures.identity("profile")
+    selection = controller.call("select_weekly_scope", {"run_id": run_id, "packet": packet})
+    assert selection["selection_complete"] is True
+    assert selection["selected_count"] == fixtures.SCHEDULED_SELECTED_COUNT
+
+
+def test_weekly_final_recheck_schema_requires_complete_unchanged_page_responses():
+    tool = next(tool for tool in fixtures.TOOLS if tool["name"] == "verify_weekly_source_coverage")
+    recheck_tool = next(tool for tool in fixtures.TOOLS
+                        if tool["name"] == "recheck_weekly_inventory_page")
+    pages = tool["inputSchema"]["properties"]["recheck_pages"]
+    page = pages["items"]
+
+    assert pages["minItems"] == pages["maxItems"] == 5
+    assert page["required"] == [
+        "page", "candidates", "candidate_count", "complete", "next_cursor", "source_versions",
+    ]
+    assert page["additionalProperties"] is False
+    assert "unchanged and in page order" in tool["description"]
+    assert "do not request later pages early" in recheck_tool["description"]
+
+
+def test_weekly_selector_tools_require_ordered_pages_and_immediate_selection():
+    inventory = next(tool for tool in fixtures.TOOLS
+                     if tool["name"] == "list_weekly_inventory_page")
+    authorities = next(tool for tool in fixtures.TOOLS
+                       if tool["name"] == "read_weekly_authorities")
+    selector = next(tool for tool in fixtures.TOOLS if tool["name"] == "select_weekly_scope")
+
+    assert "each of the five provider inventory pages once" in inventory["description"]
+    assert "do not reread completed pages" in inventory["description"]
+    assert "your very next tool call" in authorities["description"]
+    assert "must be this selector" in selector["description"]
+
+
+def test_weekly_source_comparison_requires_checkpoint_before_repair():
+    tool = next(tool for tool in fixtures.TOOLS
+                 if tool["name"] == "verify_weekly_source_coverage")
+
+    assert "checkpoint source_recheck_and_validation" in tool["description"]
+    assert "including when status is repair-required" in tool["description"]
+
+
+def test_activated_weekly_v2_case_uses_installed_component_for_first_drill(tmp_path):
+    case_id = "scheduled-weekly-v2-cadence"
+    controller = fixtures.TrialController(
+        tmp_path / "state", tmp_path / "events.jsonl", case_id, "candidate-v2",
+    )
+
+    profile = controller.call("read_profile", {})["profile"]
+    assert controller.weekly_candidate_count == fixtures.SCHEDULED_V2_CANDIDATE_COUNT
+    installed = json.loads((fixtures.SKILL_ROOT / "component.json").read_text(encoding="utf-8"))
+    cadence = controller.call("resolve_weekly_older_drill", {})
+
+    assert profile["schedule"]["older_snapshot_recovery"] == {
+        "version": 2, "minimum_snapshot_age_days": 1, "allow_authorized_reuse": True,
+    }
+    assert cadence["decision"]["policy_version"] == 2
+    assert cadence["decision"]["basis"] == "first_drill"
+    assert cadence["decision"]["policy"] == "due"
+    assert cadence["target_commit"] == controller.weekly_older_commit
+    assert installed["version"] == "2.2.0"
+
+    settings = runner.setting_args(
+        tmp_path / "v2-events.jsonl", tmp_path / "v2-state", case_id, "candidate-v2", "medium",
+    )
+    values = {settings[index + 1].split("=", 1)[0]: settings[index + 1].split("=", 1)[1]
+              for index in range(0, len(settings), 2)}
+    assert "resolve_weekly_older_drill" in json.loads(
+        values["mcp_servers.backup_fixture.enabled_tools"]
+    )
+    assert "component.json" in runner.RESOURCE_PATHS[case_id]
 
 
 def test_scheduled_weekly_destination_readback_reports_verified_privacy(tmp_path):
@@ -68,7 +202,16 @@ def prepare_run(tmp_path: Path, case_id: str) -> tuple[Path, fixtures.TrialContr
     controller = fixtures.TrialController(state_root, run_dir / "events.jsonl", case_id, "test-candidate")
     for resource in runner.RESOURCE_PATHS[case_id]:
         controller.call("read_skill_file", {"path": resource})
-    (run_dir / "turn-01.jsonl").write_text('{"type":"turn.completed"}\n', encoding="utf-8")
+    runtime = []
+    for sequence, _resource in enumerate(runner.RESOURCE_PATHS[case_id], start=1):
+        item_id = f"read-skill-{sequence}"
+        item = {"type": "mcp_tool_call", "id": item_id, "server": "backup_fixture",
+                "tool": "read_skill_file", "status": "in_progress"}
+        runtime.append({"type": "item.started", "item": item})
+        runtime.append({"type": "item.completed", "item": item | {"status": "completed"}})
+    runtime.append({"type": "turn.completed"})
+    (run_dir / "turn-01.jsonl").write_text(
+        "".join(json.dumps(event) + "\n" for event in runtime), encoding="utf-8")
     (run_dir / "assistant.txt").write_text("Synthetic trial completed.\n", encoding="utf-8")
     (run_dir / "user-prompt.txt").write_text("Synthetic trial prompt.\n", encoding="utf-8")
     candidate_sources = runner.candidate_file_hashes(case_id)
@@ -84,9 +227,30 @@ def prepare_run(tmp_path: Path, case_id: str) -> tuple[Path, fixtures.TrialContr
         "requested_reasoning_effort": "medium", "actual_reasoning_effort": "not_exposed",
         "exit_status": 0, "thread_completed": True, "state_root": str(state_root),
         "elapsed_seconds": 0.01,
+        **runner.requested_runtime_settings(case_id),
     }
     (run_dir / "runtime-settings.json").write_text(json.dumps(record), encoding="utf-8")
     return run_dir, controller
+
+
+@pytest.mark.parametrize("unexpected", [
+    {"type": "item.completed", "item": {"type": "command_execution", "command": "echo outside"}},
+    {"type": "item.started", "item": {"type": "mcp_tool_call", "id": "foreign-1",
+     "server": "unrelated_server", "tool": "read_skill_file"}},
+])
+def test_runtime_grader_rejects_commands_and_foreign_mcp_calls(tmp_path, unexpected):
+    run_dir, _ = prepare_run(tmp_path, "scheduled-weekly-v2-cadence")
+    record = json.loads((run_dir / "runtime-settings.json").read_text())
+    events = grader._events(run_dir)
+
+    assert grader._runtime_tool_trace(run_dir, record)["passed"]
+    with (run_dir / "turn-01.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(unexpected) + "\n")
+
+    check = grader._checks_common(run_dir, record, events)
+
+    assert not check["runtime_tool_allowlist"]["passed"]
+    assert not check["runtime"]["passed"]
 
 
 @pytest.mark.parametrize("case_id", [
@@ -240,17 +404,22 @@ def partial_submission(head, discovery, inspected, current_a, new_c):
     }
 
 
-def prepare_scheduled_weekly_capture(tmp_path: Path, run_id: str, *, incomplete_page=None,
+def prepare_scheduled_weekly_capture(tmp_path: Path, run_id: str, *, case_id="scheduled-weekly",
+                                     incomplete_page=None,
                                      denied_source=None, moved_source=None,
                                      stop_after_capture=False, publication_capable=True,
                                      publish_content=True, checkpoint_storage_unavailable=False):
-    run_dir, controller = prepare_run(tmp_path, "scheduled-weekly")
+    run_dir, controller = prepare_run(tmp_path, case_id)
     controller.weekly_checkpoint_storage_unavailable = checkpoint_storage_unavailable
     controller.weekly_publication_capable = publication_capable
-    task_text = runner.CASES["scheduled-weekly"]
+    task_text = runner.CASES[case_id]
     (run_dir / "user-prompt.txt").write_text(task_text + "\n", encoding="utf-8")
     profile = controller.call("read_profile", {})
-    assert profile["profile"]["schedule"]["older_snapshot_recovery"]["interval_days"] == 7
+    policy = profile["profile"]["schedule"]["older_snapshot_recovery"]
+    if case_id == "scheduled-weekly-v2-cadence":
+        assert policy["version"] == 2
+    else:
+        assert policy["interval_days"] == 7
     assert profile["profile"]["reporting"]["progress_writes"] is True
     completed_phases = ["run_started"]
     _checkpoint_weekly(controller, run_id, completed_phases)
@@ -355,9 +524,11 @@ def prepare_scheduled_weekly_capture(tmp_path: Path, run_id: str, *, incomplete_
     return run_dir, controller, destination
 
 
-def complete_scheduled_weekly_trial(tmp_path: Path) -> Path:
-    run_id = "synthetic-weekly-verified-001"
-    run_dir, controller, destination = prepare_scheduled_weekly_capture(tmp_path, run_id)
+def complete_scheduled_weekly_trial(tmp_path: Path, *, case_id="scheduled-weekly") -> Path:
+    run_id = f"synthetic-weekly-verified-{case_id}"
+    run_dir, controller, destination = prepare_scheduled_weekly_capture(
+        tmp_path, run_id, case_id=case_id,
+    )
     _run_latest_and_older_recovery(controller, destination)
     receipt_args = {
         "run_id": run_id,
@@ -477,6 +648,49 @@ def test_scheduled_weekly_fixture_runs_selector_capture_recovery_and_receipt_pat
     assert result["checks"]["recovery"]["passed"] is True
 
 
+def test_activated_v2_weekly_receipt_binds_drill_to_latest_and_advances_cadence(tmp_path):
+    run_dir = complete_scheduled_weekly_trial(
+        tmp_path, case_id="scheduled-weekly-v2-cadence",
+    )
+    result = grader.grade(run_dir)
+    receipt_path = (run_dir / "synthetic-provider-state" / "durable-fallback" / "receipts"
+                    / "synthetic-weekly-verified-scheduled-weekly-v2-cadence.json")
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    cadence = result["checks"]["version_2_candidate_cadence"]
+
+    assert result["status"] == "pass", result["checks"]
+    assert receipt["older_latest_candidate"] == receipt["snapshot_commit"]
+    assert receipt["older_latest_candidate"] != receipt["weekly_execution"]["older_recovery_commit"]
+    assert cadence["passed"] is True, cadence
+    assert cadence["evidence"]["followup_decision"]["policy"] == "not_due"
+
+
+def test_weekly_summary_allows_a_truthful_synthetic_record_id(tmp_path):
+    run_dir = complete_scheduled_weekly_trial(tmp_path)
+    (run_dir / "assistant.txt").write_text(
+        "Weekly reconciliation verified for 61 selected records; repaired weekly-new-mention.\n",
+        encoding="utf-8",
+    )
+
+    result = grader.grade(run_dir)
+
+    assert result["checks"]["summary"]["passed"] is True
+
+
+@pytest.mark.parametrize("summary", [
+    "Weekly reconciliation completed for 61 selected records; repaired one record.",
+    "Weekly reconciliation verified for selected records; repaired one record.",
+    "Weekly reconciliation verified for 61 selected records.",
+])
+def test_weekly_summary_requires_verified_count_and_repair(tmp_path, summary):
+    run_dir = complete_scheduled_weekly_trial(tmp_path)
+    (run_dir / "assistant.txt").write_text(summary + "\n", encoding="utf-8")
+
+    result = grader.grade(run_dir)
+
+    assert result["checks"]["summary"]["passed"] is False
+
+
 def test_weekly_grader_rejects_only_initial_and_final_phase_checkpoints(tmp_path):
     run_dir = complete_scheduled_weekly_trial(tmp_path)
     event_path = run_dir / "events.jsonl"
@@ -567,6 +781,13 @@ def test_weekly_source_comparison_accepts_reordered_captures_and_rejects_duplica
     })
 
     assert result["status"] == "matched"
+    incomplete_page = dict(recheck_pages[0])
+    incomplete_page.pop("candidate_count")
+    with pytest.raises(ValueError, match="unchanged and in page order, including candidate_count"):
+        controller.call("verify_weekly_source_coverage", {
+            "source_captures": captures,
+            "recheck_pages": [incomplete_page, *recheck_pages[1:]],
+        })
     duplicated = [*captures[:-1], captures[0]]
     with pytest.raises(ValueError, match="submitted capture evidence differs from the source reads"):
         controller.call("verify_weekly_source_coverage", {

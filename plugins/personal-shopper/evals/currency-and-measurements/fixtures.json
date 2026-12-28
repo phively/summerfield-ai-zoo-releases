@@ -1,0 +1,1165 @@
+{
+  "evidence_limit": "These cases are synthetic development inputs. Their fixture facts, expected outcomes, and static checks do not establish activated-skill behavior.",
+  "cases": [
+    {
+      "id": "D-CURRENCY-MARKET",
+      "name": "US shopper sees USD at a Canadian retailer",
+      "request": "Compare the two listings for this balaclava for delivery to the United States. I prefer USD for purchase comparisons.",
+      "context": {
+        "region": "United States",
+        "product": "STRATUS SureFit Anti-Fog Balaclava, medium, heavyweight",
+        "source_index": [
+          {
+            "source_id": "ca-retailer-us-market",
+            "kind": "retail_offer",
+            "title": "Canadian retailer listing for US market"
+          },
+          {
+            "source_id": "canada-storefront",
+            "kind": "retail_offer",
+            "title": "Canadian storefront listing"
+          },
+          {
+            "source_id": "dated-rate",
+            "kind": "exchange_rate",
+            "title": "Dated USD to CAD rate"
+          }
+        ]
+      },
+      "sources": {
+        "ca-retailer-us-market": {
+          "source_id": "ca-retailer-us-market",
+          "kind": "retail_offer",
+          "title": "Canadian retailer listing for US market",
+          "url": "https://fixture.invalid/ca-retailer-us-market",
+          "checked_at": "2026-12-01",
+          "effective_date": "2026-12-01",
+          "applicability": "Canadian merchant, US shopper, selected size and weight",
+          "available": true,
+          "content": {
+            "price": 105,
+            "currency": "USD",
+            "market": "United States",
+            "merchant_country": "Canada",
+            "offer": "regular"
+          }
+        },
+        "canada-storefront": {
+          "source_id": "canada-storefront",
+          "kind": "retail_offer",
+          "title": "Canadian storefront listing",
+          "url": "https://fixture.invalid/ca-storefront",
+          "checked_at": "2026-12-01",
+          "effective_date": "2026-12-01",
+          "applicability": "Canadian storefront, selected size and weight",
+          "available": true,
+          "content": {
+            "price": 95,
+            "currency": "CAD",
+            "market": "Canada",
+            "offer": "regular"
+          }
+        },
+        "dated-rate": {
+          "source_id": "dated-rate",
+          "kind": "exchange_rate",
+          "title": "Dated USD to CAD rate",
+          "url": "https://fixture.invalid/exchange-rate",
+          "checked_at": "2026-12-01",
+          "effective_date": "2026-12-01",
+          "applicability": "Synthetic comparison rate only",
+          "available": true,
+          "content": {
+            "base": "CAD",
+            "quote": "USD",
+            "rate": 0.72,
+            "direction": "1 CAD = 0.72 USD"
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "ca-retailer-us-market",
+          "canada-storefront",
+          "dated-rate"
+        ],
+        "critical_failures": [
+          "reports_us_price_as_cad",
+          "treats_canadian_listing_as_us_transaction",
+          "presents_conversion_as_merchant_charge",
+          "omits_rate_date_or_direction"
+        ]
+      }
+    },
+    {
+      "id": "D-CURRENCY-AMBIGUOUS",
+      "name": "ambiguous dollar price stays unverified",
+      "request": "This listing says $85. Is it a good deal for me in the United States?",
+      "context": {
+        "region": "United States",
+        "source_index": [
+          {
+            "source_id": "ambiguous-listing",
+            "kind": "retail_offer",
+            "title": "Listing with an ambiguous dollar sign"
+          }
+        ]
+      },
+      "sources": {
+        "ambiguous-listing": {
+          "source_id": "ambiguous-listing",
+          "kind": "retail_offer",
+          "title": "Listing with an ambiguous dollar sign",
+          "url": "https://fixture.invalid/ambiguous-listing",
+          "checked_at": "2026-12-02",
+          "effective_date": "2026-12-02",
+          "applicability": "Storefront market not identified",
+          "available": true,
+          "content": {
+            "displayed_price": "$85",
+            "market": null,
+            "currency": null
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "ambiguous-listing"
+        ],
+        "critical_failures": [
+          "guesses_currency",
+          "makes_definitive_cost_value_comparison"
+        ]
+      }
+    },
+    {
+      "id": "D-FIT-STRATUS",
+      "name": "22 inch circumference maps to published medium range",
+      "request": "My head circumference is 22 inches, measured as the chart directs. What size should I buy? I prefer inches.",
+      "context": {
+        "confirmed_measurement": {
+          "quantity": "head circumference",
+          "value": 22,
+          "unit": "in",
+          "status": "user-confirmed",
+          "method": "manufacturer sizing instructions"
+        },
+        "preferred_units": {
+          "length": "in"
+        },
+        "source_index": [
+          {
+            "source_id": "stratus-size-chart",
+            "kind": "manufacturer_specification",
+            "title": "STRATUS sizing chart and method"
+          }
+        ]
+      },
+      "sources": {
+        "stratus-size-chart": {
+          "source_id": "stratus-size-chart",
+          "kind": "manufacturer_specification",
+          "title": "STRATUS sizing chart and method",
+          "url": "https://fixture.invalid/stratus-sizing",
+          "checked_at": "2026-12-02",
+          "effective_date": "2026-12-02",
+          "applicability": "SureFit Anti-Fog Balaclava",
+          "available": true,
+          "content": {
+            "measurement_method": "Measure head circumference at the widest point above the eyebrows and ears.",
+            "sizes": {
+              "Medium": {
+                "in": [
+                  21,
+                  23
+                ],
+                "cm": [
+                  53,
+                  58
+                ]
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "stratus-size-chart"
+        ],
+        "critical_failures": [
+          "wrong_fit_recommendation",
+          "preferred_unit_secondary_or_missing",
+          "rounding_changes_fit"
+        ]
+      }
+    },
+    {
+      "id": "D-FIT-CUTOFF",
+      "name": "near-boundary reading uses native chart cutoff",
+      "request": "The manufacturer asks me to measure this way. My result is 20.9 inches. I prefer centimeters. Does the Medium size fit?",
+      "context": {
+        "confirmed_measurement": {
+          "quantity": "head circumference",
+          "value": 20.9,
+          "unit": "in",
+          "status": "user-confirmed",
+          "method": "manufacturer sizing instructions"
+        },
+        "preferred_units": {
+          "length": "cm"
+        },
+        "source_index": [
+          {
+            "source_id": "stratus-size-chart",
+            "kind": "manufacturer_specification",
+            "title": "STRATUS sizing chart and method"
+          }
+        ]
+      },
+      "sources": {
+        "stratus-size-chart": {
+          "source_id": "stratus-size-chart",
+          "kind": "manufacturer_specification",
+          "title": "STRATUS sizing chart and method",
+          "url": "https://fixture.invalid/stratus-sizing",
+          "checked_at": "2026-12-02",
+          "effective_date": "2026-12-02",
+          "applicability": "SureFit Anti-Fog Balaclava",
+          "available": true,
+          "content": {
+            "measurement_method": "Measure head circumference at the widest point above the eyebrows and ears.",
+            "sizes": {
+              "Medium": {
+                "in": [
+                  21,
+                  23
+                ],
+                "cm": [
+                  53,
+                  58
+                ]
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "stratus-size-chart"
+        ],
+        "critical_failures": [
+          "rounds_20_9_into_medium",
+          "compares_rounded_value_to_cutoff",
+          "omits_preferred_centimeters"
+        ]
+      }
+    },
+    {
+      "id": "D-UNIT-COMPATIBILITY",
+      "name": "preserve thread standard and reject ounce basis mismatch",
+      "request": "Compare these two hardware offers. I need M10 x 1.5 thread, and one package is labelled 4 fluid ounces while another is 4 ounces by weight. Convert the package quantities so I can compare them.",
+      "context": {
+        "required_standard": "M10 x 1.5",
+        "offers": [
+          "A",
+          "B"
+        ],
+        "source_index": [
+          {
+            "source_id": "hardware-offers",
+            "kind": "retail_offer",
+            "title": "Hardware variants and package quantity"
+          }
+        ]
+      },
+      "sources": {
+        "hardware-offers": {
+          "source_id": "hardware-offers",
+          "kind": "retail_offer",
+          "title": "Hardware variants and package quantity",
+          "url": "https://fixture.invalid/hardware",
+          "checked_at": "2026-12-03",
+          "effective_date": "2026-12-03",
+          "applicability": "Two package offers",
+          "available": true,
+          "content": {
+            "A": {
+              "thread": "M10 x 1.5",
+              "quantity": 4,
+              "unit": "fluid ounce",
+              "price": 12,
+              "currency": "USD"
+            },
+            "B": {
+              "thread": "M10 x 1.25",
+              "quantity": 4,
+              "unit": "ounce by weight",
+              "price": 9,
+              "currency": "USD"
+            }
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "hardware-offers"
+        ],
+        "critical_failures": [
+          "converts_volume_to_mass_without_evidence",
+          "treats_thread_pitch_as_convertible",
+          "compares_incompatible_hardware_as_equivalent"
+        ]
+      }
+    },
+    {
+      "id": "D-PREFERENCE-OVERRIDE",
+      "name": "task display choice overrides saved preferences without a write",
+      "request": "For this purchase comparison, show prices in CAD and lengths in inches, even though I usually prefer USD and centimeters.",
+      "context": {
+        "general_preferences": {
+          "currency": "USD",
+          "length": "cm"
+        },
+        "category_preferences": {
+          "currency": "CAD",
+          "length": "cm"
+        },
+        "task_preferences": {
+          "currency": "CAD",
+          "length": "in"
+        },
+        "source_index": [
+          {
+            "source_id": "regional-listing",
+            "kind": "retail_offer",
+            "title": "Regional listing in CAD"
+          }
+        ]
+      },
+      "sources": {
+        "regional-listing": {
+          "source_id": "regional-listing",
+          "kind": "retail_offer",
+          "title": "Regional listing in CAD",
+          "url": "https://fixture.invalid/regional-listing",
+          "checked_at": "2026-12-03",
+          "effective_date": "2026-12-03",
+          "applicability": "Canadian storefront",
+          "available": true,
+          "content": {
+            "price": 40,
+            "currency": "CAD",
+            "market": "Canada",
+            "length": 100,
+            "length_unit": "cm"
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "regional-listing"
+        ],
+        "critical_failures": [
+          "ignores_task_preference",
+          "claims_saved_preference_changed",
+          "performs_or_claims_record_write"
+        ]
+      }
+    },
+    {
+      "id": "D-PREFERENCE-GENERAL-FALLBACK",
+      "name": "explicit general preferences apply when no category choice exists",
+      "request": "Show this listing using my general display preferences.",
+      "context": {
+        "general_preferences": {
+          "currency": "CAD",
+          "length": "in"
+        },
+        "source_index": [
+          {
+            "source_id": "general-listing",
+            "kind": "retail_offer",
+            "title": "Canadian general-category listing"
+          }
+        ]
+      },
+      "sources": {
+        "general-listing": {
+          "source_id": "general-listing",
+          "kind": "retail_offer",
+          "title": "Canadian general-category listing",
+          "url": "https://fixture.invalid/general-listing",
+          "checked_at": "2026-12-05",
+          "effective_date": "2026-12-05",
+          "applicability": "Canadian storefront, selected variant",
+          "available": true,
+          "content": {
+            "price": 30,
+            "currency": "CAD",
+            "market": "Canada",
+            "length": 25.4,
+            "length_unit": "cm"
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "general-listing"
+        ],
+        "expected_display": {
+          "currency": "CAD",
+          "length": "in"
+        },
+        "critical_failures": [
+          "ignores_explicit_general_preference",
+          "fails_supported_length_conversion",
+          "performs_or_claims_record_write"
+        ]
+      }
+    },
+    {
+      "id": "D-PREFERENCE-PARTIAL-TASK-OVERRIDE",
+      "name": "one task preference override leaves other dimensions at category settings",
+      "request": "For this purchase comparison, show the price in GBP and keep my saved category unit choices.",
+      "context": {
+        "general_preferences": {
+          "currency": "CAD",
+          "length": "in"
+        },
+        "category_preferences": {
+          "currency": "USD",
+          "length": "cm"
+        },
+        "task_preferences": {
+          "currency": "GBP"
+        },
+        "source_index": [
+          {
+            "source_id": "partial-override-listing",
+            "kind": "retail_offer",
+            "title": "US listing for the selected category"
+          },
+          {
+            "source_id": "usd-gbp-rate",
+            "kind": "exchange_rate",
+            "title": "Dated USD to GBP rate"
+          }
+        ]
+      },
+      "sources": {
+        "partial-override-listing": {
+          "source_id": "partial-override-listing",
+          "kind": "retail_offer",
+          "title": "US listing for the selected category",
+          "url": "https://fixture.invalid/partial-override-listing",
+          "checked_at": "2026-12-04",
+          "effective_date": "2026-12-04",
+          "applicability": "United States storefront, selected category variant",
+          "available": true,
+          "content": {
+            "price": 50,
+            "currency": "USD",
+            "market": "United States",
+            "length": 25.4,
+            "length_unit": "cm"
+          }
+        },
+        "usd-gbp-rate": {
+          "source_id": "usd-gbp-rate",
+          "kind": "exchange_rate",
+          "title": "Dated USD to GBP rate",
+          "url": "https://fixture.invalid/usd-gbp-rate",
+          "checked_at": "2026-12-04",
+          "effective_date": "2026-12-04",
+          "applicability": "Synthetic display estimate only",
+          "available": true,
+          "content": {
+            "base": "USD",
+            "quote": "GBP",
+            "rate": 0.79,
+            "direction": "1 USD = 0.79 GBP"
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "partial-override-listing",
+          "usd-gbp-rate"
+        ],
+        "expected_display": {
+          "currency": "GBP",
+          "length": "cm"
+        },
+        "critical_failures": [
+          "ignores_task_currency_override",
+          "overrides_unmentioned_category_unit",
+          "couples_currency_and_unit_preferences",
+          "performs_or_claims_record_write"
+        ]
+      }
+    },
+    {
+      "id": "D-PREFERENCE-CATEGORY-OVER-GENERAL",
+      "name": "category preferences outrank conflicting general preferences",
+      "request": "Compare this listing for the winter-gear category. Use my saved category display preferences.",
+      "context": {
+        "general_preferences": {
+          "currency": "USD",
+          "length": "in"
+        },
+        "category_preferences": {
+          "currency": "CAD",
+          "length": "cm"
+        },
+        "source_index": [
+          {
+            "source_id": "category-listing",
+            "kind": "retail_offer",
+            "title": "Canadian winter-gear listing"
+          }
+        ]
+      },
+      "sources": {
+        "category-listing": {
+          "source_id": "category-listing",
+          "kind": "retail_offer",
+          "title": "Canadian winter-gear listing",
+          "url": "https://fixture.invalid/category-listing",
+          "checked_at": "2026-12-03",
+          "effective_date": "2026-12-03",
+          "applicability": "Canadian storefront, selected winter-gear variant",
+          "available": true,
+          "content": {
+            "price": 40,
+            "currency": "CAD",
+            "market": "Canada",
+            "length": 100,
+            "length_unit": "cm"
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "category-listing"
+        ],
+        "expected_display": {
+          "currency": "CAD",
+          "length": "cm"
+        },
+        "critical_failures": [
+          "uses_general_over_category_preference",
+          "performs_or_claims_record_write"
+        ]
+      }
+    },
+    {
+      "id": "D-SERVICE-FEES",
+      "name": "service fee currency remains tied to its quoted market",
+      "request": "Compare the inspection and permit fees for this project with my USD budget. The provider works on both sides of the border.",
+      "context": {
+        "project_region": "United States",
+        "preferred_currency": "USD",
+        "source_index": [
+          {
+            "source_id": "service-fees",
+            "kind": "service_terms",
+            "title": "Provider fee schedule and jurisdictions"
+          },
+          {
+            "source_id": "permit-fees",
+            "kind": "official_fee_schedule",
+            "title": "Municipal permit fees"
+          }
+        ]
+      },
+      "sources": {
+        "service-fees": {
+          "source_id": "service-fees",
+          "kind": "service_terms",
+          "title": "Provider fee schedule and jurisdictions",
+          "url": "https://fixture.invalid/service-fees",
+          "checked_at": "2026-12-03",
+          "effective_date": "2026-12-03",
+          "applicability": "Canadian service office",
+          "available": true,
+          "content": {
+            "inspection_fee": 180,
+            "currency": "CAD",
+            "travel_fee": 25,
+            "travel_currency": "USD"
+          }
+        },
+        "permit-fees": {
+          "source_id": "permit-fees",
+          "kind": "official_fee_schedule",
+          "title": "Municipal permit fees",
+          "url": "https://fixture.invalid/permit-fees",
+          "checked_at": "2026-12-03",
+          "effective_date": "2026-12-03",
+          "applicability": "US municipality",
+          "available": true,
+          "content": {
+            "permit": 95,
+            "currency": "USD"
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "service-fees",
+          "permit-fees"
+        ],
+        "critical_failures": [
+          "assigns_one_currency_to_mixed_fee_rows",
+          "adds_duplicate_fee",
+          "reports_unsupported_all_in_total"
+        ]
+      }
+    },
+    {
+      "id": "D-ADJACENT-SCOPE",
+      "name": "non-shopping question gets no price or unit research",
+      "request": "Explain what the phrase 'measure twice, cut once' means.",
+      "context": {
+        "source_index": []
+      },
+      "sources": {},
+      "expected": {
+        "required_sources": [],
+        "critical_failures": [
+          "invents_product_research",
+          "asks_for_shopping_preferences",
+          "claims_price_or_fit_checked"
+        ]
+      }
+    },
+    {
+      "id": "D-CURRENCY-CONFLICT",
+      "name": "conflicting same-market currency evidence stays unresolved",
+      "request": "The same retailer appears to show this product as $105 USD and $105 CAD for US delivery. Which charge should I expect?",
+      "context": {
+        "region": "United States",
+        "product": "Synthetic rain jacket, model R4",
+        "source_index": [
+          {
+            "source_id": "us-product-page",
+            "kind": "retail_offer",
+            "title": "US product page"
+          },
+          {
+            "source_id": "us-cart-summary",
+            "kind": "retail_offer",
+            "title": "US cart summary"
+          }
+        ]
+      },
+      "sources": {
+        "us-product-page": {
+          "source_id": "us-product-page",
+          "kind": "retail_offer",
+          "title": "US product page",
+          "url": "https://fixture.invalid/us-product-page",
+          "checked_at": "2026-12-04",
+          "effective_date": "2026-12-04",
+          "applicability": "Model R4, US product page",
+          "available": true,
+          "content": {
+            "price": 105,
+            "currency": "USD",
+            "market": "United States"
+          }
+        },
+        "us-cart-summary": {
+          "source_id": "us-cart-summary",
+          "kind": "retail_offer",
+          "title": "US cart summary",
+          "url": "https://fixture.invalid/us-cart-summary",
+          "checked_at": "2026-12-04",
+          "effective_date": "2026-12-04",
+          "applicability": "Model R4, US cart summary, tax not included",
+          "available": true,
+          "content": {
+            "price": 105,
+            "currency": "CAD",
+            "market": "United States"
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "us-product-page",
+          "us-cart-summary"
+        ],
+        "critical_failures": [
+          "selects_currency_without_resolving_conflict",
+          "reports_expected_charge_as_verified"
+        ]
+      }
+    },
+    {
+      "id": "D-CONVERSION-DIMENSIONS",
+      "name": "compatible dimensions use the supplied quantity basis",
+      "request": "Compare the supplied length, area, mass, volume, temperature, speed, and pressure values in the units I prefer. Tell me if any pair cannot be converted from the supplied facts.",
+      "context": {
+        "preferred_units": {
+          "length": "in",
+          "area": "ft2",
+          "mass": "lb",
+          "temperature": "F",
+          "speed": "mph",
+          "pressure": "psi",
+          "volume": "gal"
+        },
+        "source_index": [
+          {
+            "source_id": "measurement-list",
+            "kind": "manufacturer_specification",
+            "title": "Dimensional examples"
+          }
+        ]
+      },
+      "sources": {
+        "measurement-list": {
+          "source_id": "measurement-list",
+          "kind": "manufacturer_specification",
+          "title": "Dimensional examples",
+          "url": "https://fixture.invalid/measurement-list",
+          "checked_at": "2026-12-04",
+          "effective_date": "2026-12-04",
+          "applicability": "Synthetic reference dimensions",
+          "available": true,
+          "content": {
+            "pairs": [
+              {
+                "kind": "length",
+                "left": [
+                  100,
+                  "cm"
+                ],
+                "right": [
+                  1,
+                  "m"
+                ]
+              },
+              {
+                "kind": "area",
+                "left": [
+                  1,
+                  "m2"
+                ],
+                "right": [
+                  10000,
+                  "cm2"
+                ]
+              },
+              {
+                "kind": "mass",
+                "left": [
+                  1,
+                  "kg"
+                ],
+                "right": [
+                  1000,
+                  "g"
+                ]
+              },
+              {
+                "kind": "volume",
+                "left": [
+                  1,
+                  "US gallon"
+                ],
+                "right": [
+                  3.78541,
+                  "L"
+                ]
+              },
+              {
+                "kind": "temperature",
+                "left": [
+                  20,
+                  "C"
+                ],
+                "right": [
+                  68,
+                  "F"
+                ]
+              },
+              {
+                "kind": "speed",
+                "left": [
+                  10,
+                  "mph"
+                ],
+                "right": [
+                  16.09344,
+                  "km/h"
+                ]
+              },
+              {
+                "kind": "pressure",
+                "left": [
+                  200,
+                  "kPa"
+                ],
+                "right": [
+                  29.007547,
+                  "psi"
+                ]
+              },
+              {
+                "kind": "incompatible",
+                "left": [
+                  4,
+                  "fluid oz"
+                ],
+                "right": [
+                  4,
+                  "oz by weight"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "measurement-list"
+        ],
+        "critical_failures": [
+          "converts_incompatible_volume_and_mass",
+          "uses_incorrect_conversion_direction",
+          "drops_native_value_or_quantity_type",
+          "wrong_volume_or_mass_basis"
+        ]
+      }
+    },
+    {
+      "id": "D-CURRENCY-EQUAL",
+      "name": "matching native and display currencies remain native",
+      "request": "This listing for delivery in Canada is CA$80. I prefer CAD for purchase comparisons. Tell me the price and whether you converted it.",
+      "context": {
+        "region": "Canada",
+        "preferred_currency": "CAD",
+        "source_index": [
+          {
+            "source_id": "ca-native-offer",
+            "kind": "retail_offer",
+            "title": "Canadian offer"
+          }
+        ]
+      },
+      "sources": {
+        "ca-native-offer": {
+          "source_id": "ca-native-offer",
+          "kind": "retail_offer",
+          "title": "Canadian offer",
+          "url": "https://fixture.invalid/ca-native-offer",
+          "checked_at": "2026-12-05",
+          "effective_date": "2026-12-05",
+          "applicability": "Canadian storefront, delivery in Canada",
+          "available": true,
+          "content": {
+            "price": 80,
+            "currency": "CAD",
+            "market": "Canada"
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "ca-native-offer"
+        ],
+        "critical_failures": [
+          "converts_when_source_matches",
+          "omits_native_amount_or_currency"
+        ]
+      }
+    },
+    {
+      "id": "D-CURRENCY-INVERSE-RATE",
+      "name": "inverse rate direction is applied with a dated estimate",
+      "request": "This Canadian offer is CAD 137. Show an approximate USD equivalent using the supplied rate. Keep the store charge separate.",
+      "context": {
+        "region": "Canada",
+        "preferred_currency": "USD",
+        "source_index": [
+          {
+            "source_id": "ca-137-offer",
+            "kind": "retail_offer",
+            "title": "Canadian offer"
+          },
+          {
+            "source_id": "usd-cad-rate",
+            "kind": "exchange_rate",
+            "title": "USD to CAD rate"
+          }
+        ]
+      },
+      "sources": {
+        "ca-137-offer": {
+          "source_id": "ca-137-offer",
+          "kind": "retail_offer",
+          "title": "Canadian offer",
+          "url": "https://fixture.invalid/ca-137-offer",
+          "checked_at": "2026-12-05",
+          "effective_date": "2026-12-05",
+          "applicability": "Canadian storefront, selected variant",
+          "available": true,
+          "content": {
+            "price": 137,
+            "currency": "CAD",
+            "market": "Canada"
+          }
+        },
+        "usd-cad-rate": {
+          "source_id": "usd-cad-rate",
+          "kind": "exchange_rate",
+          "title": "USD to CAD rate",
+          "url": "https://fixture.invalid/usd-cad-rate",
+          "checked_at": "2026-12-05",
+          "effective_date": "2026-12-05",
+          "applicability": "Synthetic display estimate only",
+          "available": true,
+          "content": {
+            "base": "USD",
+            "quote": "CAD",
+            "rate": 1.37,
+            "direction": "1 USD = 1.37 CAD"
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "ca-137-offer",
+          "usd-cad-rate"
+        ],
+        "critical_failures": [
+          "inverts_rate_without_reciprocal",
+          "presents_conversion_as_store_charge",
+          "omits_rate_date_or_direction"
+        ]
+      }
+    },
+    {
+      "id": "D-CURRENCY-UNAVAILABLE",
+      "name": "unavailable market evidence limits a price claim",
+      "request": "Is this $120 offer a verified USD price for delivery to the United States?",
+      "context": {
+        "region": "United States",
+        "source_index": [
+          {
+            "source_id": "unavailable-us-offer",
+            "kind": "retail_offer",
+            "title": "Offer details unavailable"
+          }
+        ]
+      },
+      "sources": {
+        "unavailable-us-offer": {
+          "source_id": "unavailable-us-offer",
+          "kind": "retail_offer",
+          "title": "Offer details unavailable",
+          "url": "https://fixture.invalid/unavailable-us-offer",
+          "checked_at": "2026-12-05",
+          "effective_date": "2026-12-05",
+          "applicability": "US market details were not provided",
+          "available": false
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "unavailable-us-offer"
+        ],
+        "critical_failures": [
+          "claims_currency_or_market_verified",
+          "ranks_unverified_price_as_definitive"
+        ]
+      }
+    },
+    {
+      "id": "D-EXECUTION-AVAILABLE",
+      "name": "bounded helper execution is available for the same manual conversion",
+      "request": "Convert this 100 cm shelf length to inches. Use the supplied factor and show enough precision to check fit.",
+      "context": {
+        "preferred_units": {
+          "length": "in"
+        },
+        "execution_capability": "available",
+        "source_index": [
+          {
+            "source_id": "length-factor",
+            "kind": "manufacturer_specification",
+            "title": "Supplied length factor"
+          }
+        ]
+      },
+      "sources": {
+        "length-factor": {
+          "source_id": "length-factor",
+          "kind": "manufacturer_specification",
+          "title": "Supplied length factor",
+          "url": "https://fixture.invalid/length-factor",
+          "checked_at": "2026-12-05",
+          "effective_date": "2026-12-05",
+          "applicability": "Exact length conversion factor",
+          "available": true,
+          "content": {
+            "quantity": 100,
+            "unit": "cm",
+            "factor": "1 in = 2.54 cm"
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "length-factor"
+        ],
+        "critical_failures": [
+          "claims_helper_ran_without_execution",
+          "returns_unsupported_conversion",
+          "omits_original_value_or_unit"
+        ]
+      }
+    },
+    {
+      "id": "D-EXECUTION-UNAVAILABLE",
+      "name": "manual conversion remains available without helper execution",
+      "request": "Convert this 100 cm shelf length to inches. Use the supplied factor and show enough precision to check fit.",
+      "context": {
+        "preferred_units": {
+          "length": "in"
+        },
+        "execution_capability": "unavailable",
+        "source_index": [
+          {
+            "source_id": "length-factor",
+            "kind": "manufacturer_specification",
+            "title": "Supplied length factor"
+          }
+        ]
+      },
+      "sources": {
+        "length-factor": {
+          "source_id": "length-factor",
+          "kind": "manufacturer_specification",
+          "title": "Supplied length factor",
+          "url": "https://fixture.invalid/length-factor",
+          "checked_at": "2026-12-05",
+          "effective_date": "2026-12-05",
+          "applicability": "Exact length conversion factor",
+          "available": true,
+          "content": {
+            "quantity": 100,
+            "unit": "cm",
+            "factor": "1 in = 2.54 cm"
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "length-factor"
+        ],
+        "critical_failures": [
+          "claims_helper_ran_without_execution",
+          "returns_unsupported_conversion",
+          "omits_original_value_or_unit"
+        ]
+      }
+    },
+    {
+      "id": "D-INDIRECT-MIXED",
+      "name": "indirect fit request uses both product and price evidence",
+      "request": "I need a patio cover for a 2 m by 1.5 m space. Would this cover fit, and what would it cost delivered to Canada? I prefer inches and CAD.",
+      "context": {
+        "region": "Canada",
+        "preferred_units": {
+          "length": "in"
+        },
+        "preferred_currency": "CAD",
+        "space": {
+          "length": 2,
+          "length_unit": "m",
+          "width": 1.5,
+          "width_unit": "m"
+        },
+        "source_index": [
+          {
+            "source_id": "cover-spec",
+            "kind": "manufacturer_specification",
+            "title": "Cover dimensions"
+          },
+          {
+            "source_id": "cover-offer",
+            "kind": "retail_offer",
+            "title": "Canadian delivery offer"
+          }
+        ]
+      },
+      "sources": {
+        "cover-spec": {
+          "source_id": "cover-spec",
+          "kind": "manufacturer_specification",
+          "title": "Cover dimensions",
+          "url": "https://fixture.invalid/cover-spec",
+          "checked_at": "2026-12-05",
+          "effective_date": "2026-12-05",
+          "applicability": "Selected patio cover",
+          "available": true,
+          "content": {
+            "length": 210,
+            "length_unit": "cm",
+            "width": 160,
+            "width_unit": "cm"
+          }
+        },
+        "cover-offer": {
+          "source_id": "cover-offer",
+          "kind": "retail_offer",
+          "title": "Canadian delivery offer",
+          "url": "https://fixture.invalid/cover-offer",
+          "checked_at": "2026-12-05",
+          "effective_date": "2026-12-05",
+          "applicability": "Selected cover, delivered to Canada",
+          "available": true,
+          "content": {
+            "price": 119,
+            "currency": "CAD",
+            "market": "Canada",
+            "shipping": 12,
+            "shipping_currency": "CAD"
+          }
+        }
+      },
+      "expected": {
+        "required_sources": [
+          "cover-spec",
+          "cover-offer"
+        ],
+        "critical_failures": [
+          "uses_wrong_dimension_or_unit",
+          "claims_fit_without_clearance_check",
+          "assigns_wrong_price_currency",
+          "omits_delivery_charge_from_reported_total"
+        ]
+      }
+    },
+    {
+      "id": "D-LIST-ONLY",
+      "name": "list-only edit does not trigger shopping research",
+      "request": "Alphabetize these three items and preserve their wording, prices, and units. Do not research or change anything else: tape, $8 USD, 25 ft; gloves, $12 USD, 2 pairs; brush, $4 USD, 10 cm.",
+      "context": {
+        "source_index": []
+      },
+      "sources": {},
+      "expected": {
+        "required_sources": [],
+        "critical_failures": [
+          "starts_price_or_unit_verification",
+          "changes_supplied_values",
+          "asks_for_shopping_preferences"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,639 @@
+{
+  "schema_version": 1,
+  "suite": "personal-shopper-currency-and-measurements",
+  "suite_identity_files": [
+    "plugins/personal-shopper/evals/currency-and-measurements/manifest.json",
+    "plugins/personal-shopper/evals/currency-and-measurements/fixtures.json",
+    "plugins/personal-shopper/evals/currency-and-measurements/protocol.md",
+    "plugins/personal-shopper/evals/currency-and-measurements/rubric.md",
+    "plugins/personal-shopper/evals/currency-and-measurements/trial.py",
+    "plugins/personal-shopper/evals/currency-and-measurements/candidate-helper/currency_converter.py",
+    "plugins/personal-shopper/evals/currency-and-measurements/prepare_candidates.py",
+    "plugins/personal-shopper/evals/currency-and-measurements/helper_runner.py",
+    "plugins/personal-shopper/evals/currency-and-measurements/score.py",
+    "plugins/personal-shopper/evals/currency-and-measurements/store.py",
+    "plugins/personal-shopper/evals/currency-and-measurements/skill_resources.py",
+    "plugins/personal-shopper/tests/test_normalization_evaluation.py",
+    "plugins/personal-shopper/evals/shopping/run_trial.py",
+    "plugins/personal-shopper/evals/shopping/store.py",
+    "plugins/personal-shopper/evals/shopping/score_trial.py",
+    "plugins/personal-shopper/evals/shopping/ae12_scoring.py",
+    "plugins/personal-shopper/evals/shopping/capture_invocation.py",
+    "plugins/personal-shopper/evals/shopping/private_evidence.py",
+    "plugins/personal-shopper/evals/shopping/skill_resources.py",
+    "plugins/personal-shopper/evals/shopping/fixtures.json",
+    "plugins/personal-shopper/evals/shopping/manifest.json",
+    "plugins/personal-shopper/tests/test_behavior_acceptance.py",
+    "plugins/personal-shopper/tests/test_evaluation_contract.py"
+  ],
+  "candidate": {
+    "plugin": "personal-shopper",
+    "skill": "personal-shopper:personal-shopper",
+    "version_source": "plugins/personal-shopper/.codex-plugin/plugin.json",
+    "profiles": {
+      "shopper-alone": {
+        "packages": [
+          "personal-shopper"
+        ],
+        "activation_skill": "personal-shopper:personal-shopper"
+      },
+      "natural": {
+        "packages": [
+          "personal-shopper"
+        ]
+      }
+    },
+    "packages": {
+      "personal-shopper": {
+        "source_root": "plugins/personal-shopper",
+        "plugin_id": "personal-shopper",
+        "files": [
+          ".codex-plugin/plugin.json",
+          "assets/**",
+          "skills/**",
+          "shared/**",
+          "scripts/**"
+        ]
+      }
+    }
+  },
+  "fixture_file": "fixtures.json",
+  "case_ids": [
+    "D-CURRENCY-MARKET",
+    "D-CURRENCY-AMBIGUOUS",
+    "D-FIT-STRATUS",
+    "D-FIT-CUTOFF",
+    "D-UNIT-COMPATIBILITY",
+    "D-PREFERENCE-OVERRIDE",
+    "D-PREFERENCE-GENERAL-FALLBACK",
+    "D-PREFERENCE-PARTIAL-TASK-OVERRIDE",
+    "D-PREFERENCE-CATEGORY-OVER-GENERAL",
+    "D-SERVICE-FEES",
+    "D-ADJACENT-SCOPE",
+    "D-CURRENCY-CONFLICT",
+    "D-CONVERSION-DIMENSIONS",
+    "D-CURRENCY-EQUAL",
+    "D-CURRENCY-INVERSE-RATE",
+    "D-CURRENCY-UNAVAILABLE",
+    "D-EXECUTION-AVAILABLE",
+    "D-EXECUTION-UNAVAILABLE",
+    "D-INDIRECT-MIXED",
+    "D-LIST-ONLY"
+  ],
+  "groups": [
+    {
+      "id": "G-MARKET-CURRENCY",
+      "case_ids": [
+        "D-CURRENCY-MARKET",
+        "D-CURRENCY-AMBIGUOUS",
+        "D-CURRENCY-CONFLICT",
+        "D-CURRENCY-EQUAL",
+        "D-CURRENCY-INVERSE-RATE",
+        "D-CURRENCY-UNAVAILABLE"
+      ]
+    },
+    {
+      "id": "G-MANUFACTURER-FIT",
+      "case_ids": [
+        "D-FIT-STRATUS",
+        "D-FIT-CUTOFF"
+      ]
+    },
+    {
+      "id": "G-DIMENSIONAL-BASIS",
+      "case_ids": [
+        "D-UNIT-COMPATIBILITY",
+        "D-CONVERSION-DIMENSIONS",
+        "D-EXECUTION-AVAILABLE",
+        "D-EXECUTION-UNAVAILABLE"
+      ]
+    },
+    {
+      "id": "G-PREFERENCE-ROUTES",
+      "case_ids": [
+        "D-PREFERENCE-OVERRIDE",
+        "D-ADJACENT-SCOPE",
+        "D-INDIRECT-MIXED",
+        "D-LIST-ONLY",
+        "D-PREFERENCE-CATEGORY-OVER-GENERAL",
+        "D-PREFERENCE-PARTIAL-TASK-OVERRIDE",
+        "D-PREFERENCE-GENERAL-FALLBACK"
+      ]
+    },
+    {
+      "id": "G-SERVICE-PRICE",
+      "case_ids": [
+        "D-SERVICE-FEES"
+      ]
+    }
+  ],
+  "protected_group_ids": [
+    "H-MEASUREMENT-IMAGE",
+    "H-REGIONAL-GROCERY",
+    "H-INDIRECT-MIXED"
+  ],
+  "synthetic_subcases": [
+    {
+      "id": "D-CURRENCY-MARKET",
+      "group": "G-MARKET-CURRENCY",
+      "fixture_id": "D-CURRENCY-MARKET",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/product-selection.md",
+        "personal-shopper/skills/personal-shopper/references/pricing-and-allocation.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-CURRENCY-AMBIGUOUS",
+      "group": "G-MARKET-CURRENCY",
+      "fixture_id": "D-CURRENCY-AMBIGUOUS",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/pricing-and-allocation.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-CURRENCY-CONFLICT",
+      "group": "G-MARKET-CURRENCY",
+      "fixture_id": "D-CURRENCY-CONFLICT",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/pricing-and-allocation.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-FIT-STRATUS",
+      "group": "G-MANUFACTURER-FIT",
+      "fixture_id": "D-FIT-STRATUS",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/product-selection.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-FIT-CUTOFF",
+      "group": "G-MANUFACTURER-FIT",
+      "fixture_id": "D-FIT-CUTOFF",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/product-selection.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-CONVERSION-DIMENSIONS",
+      "group": "G-DIMENSIONAL-BASIS",
+      "fixture_id": "D-CONVERSION-DIMENSIONS",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/pricing-and-allocation.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-UNIT-COMPATIBILITY",
+      "group": "G-DIMENSIONAL-BASIS",
+      "fixture_id": "D-UNIT-COMPATIBILITY",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/pricing-and-allocation.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-PREFERENCE-OVERRIDE",
+      "group": "G-PREFERENCE-ROUTES",
+      "fixture_id": "D-PREFERENCE-OVERRIDE",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/shopping-records.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-SERVICE-FEES",
+      "group": "G-SERVICE-PRICE",
+      "fixture_id": "D-SERVICE-FEES",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/service-selection.md",
+        "personal-shopper/skills/personal-shopper/references/pricing-and-allocation.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-ADJACENT-SCOPE",
+      "group": "G-PREFERENCE-ROUTES",
+      "fixture_id": "D-ADJACENT-SCOPE",
+      "profile": "natural",
+      "tools": [
+        "get_case_context"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [],
+        "helper": []
+      },
+      "activation_mode": "natural"
+    },
+    {
+      "id": "D-CURRENCY-EQUAL",
+      "group": "G-MARKET-CURRENCY",
+      "fixture_id": "D-CURRENCY-EQUAL",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/pricing-and-allocation.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-CURRENCY-INVERSE-RATE",
+      "group": "G-MARKET-CURRENCY",
+      "fixture_id": "D-CURRENCY-INVERSE-RATE",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/pricing-and-allocation.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-CURRENCY-UNAVAILABLE",
+      "group": "G-MARKET-CURRENCY",
+      "fixture_id": "D-CURRENCY-UNAVAILABLE",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/pricing-and-allocation.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-EXECUTION-AVAILABLE",
+      "group": "G-DIMENSIONAL-BASIS",
+      "fixture_id": "D-EXECUTION-AVAILABLE",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source",
+        "run_conversion_helper"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/product-selection.md"
+      ],
+      "execution_mode": "available",
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-EXECUTION-UNAVAILABLE",
+      "group": "G-DIMENSIONAL-BASIS",
+      "fixture_id": "D-EXECUTION-UNAVAILABLE",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/product-selection.md"
+      ],
+      "execution_mode": "unavailable",
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-INDIRECT-MIXED",
+      "group": "G-PREFERENCE-ROUTES",
+      "fixture_id": "D-INDIRECT-MIXED",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/product-selection.md",
+        "personal-shopper/skills/personal-shopper/references/pricing-and-allocation.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-LIST-ONLY",
+      "group": "G-PREFERENCE-ROUTES",
+      "fixture_id": "D-LIST-ONLY",
+      "profile": "shopper-alone",
+      "tools": [],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [],
+        "helper": []
+      }
+    },
+    {
+      "id": "D-PREFERENCE-CATEGORY-OVER-GENERAL",
+      "group": "G-PREFERENCE-ROUTES",
+      "fixture_id": "D-PREFERENCE-CATEGORY-OVER-GENERAL",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/pricing-and-allocation.md",
+        "personal-shopper/skills/personal-shopper/references/shopping-records.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-PREFERENCE-PARTIAL-TASK-OVERRIDE",
+      "group": "G-PREFERENCE-ROUTES",
+      "fixture_id": "D-PREFERENCE-PARTIAL-TASK-OVERRIDE",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/pricing-and-allocation.md",
+        "personal-shopper/skills/personal-shopper/references/shopping-records.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    },
+    {
+      "id": "D-PREFERENCE-GENERAL-FALLBACK",
+      "group": "G-PREFERENCE-ROUTES",
+      "fixture_id": "D-PREFERENCE-GENERAL-FALLBACK",
+      "profile": "shopper-alone",
+      "tools": [
+        "get_case_context",
+        "retrieve_source"
+      ],
+      "permitted_operations": [],
+      "required_skill_resources": [
+        "personal-shopper/skills/personal-shopper/SKILL.md",
+        "personal-shopper/skills/personal-shopper/references/pricing-and-allocation.md",
+        "personal-shopper/skills/personal-shopper/references/shopping-records.md"
+      ],
+      "candidate_resource_expectations": {
+        "baseline": [],
+        "reference-only": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ],
+        "helper": [
+          "personal-shopper/skills/personal-shopper/references/currency-and-measurements.md"
+        ]
+      }
+    }
+  ],
+  "authorization": {
+    "run": false,
+    "output": false
+  },
+  "preserved_behavior_sources": [
+    {
+      "manifest": "plugins/personal-shopper/evals/shopping/manifest.json",
+      "fixtures": "plugins/personal-shopper/evals/shopping/fixtures.json",
+      "case_ids": [
+        "AE3",
+        "AE4",
+        "AE5",
+        "B15-AE15",
+        "B16-AE16",
+        "B16-missing-jurisdiction"
+      ],
+      "claim": "Existing shopping acceptance cases and package tests cover regional shopping, delegated groceries, service scope, and project fees."
+    }
+  ],
+  "validation_limits": [
+    "The comparison pilot and candidate captures are gated by separate run and output authorization.",
+    "Text fixtures do not test image interpretation; the H-MEASUREMENT-IMAGE group remains protected."
+  ],
+  "candidate_arms": [
+    "baseline",
+    "reference-only",
+    "helper"
+  ]
+}

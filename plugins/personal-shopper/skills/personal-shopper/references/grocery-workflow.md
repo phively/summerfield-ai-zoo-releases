@@ -1,5 +1,7 @@
 # Delegated meal-plan grocery workflow
 
+Use [currency and measurements](currency-and-measurements.md) when prices or ingredient and package quantities need normalization. Preserve the grocery workflow's package, checkout, and consumption bases.
+
 Use this workflow only when Meal Planner delegates grocery work for a finalized, safety-reviewed meal plan. A direct request to shop for groceries is product shopping and does not enter this recipe gate; use [product selection](product-selection.md).
 
 ## Accept the approved packet

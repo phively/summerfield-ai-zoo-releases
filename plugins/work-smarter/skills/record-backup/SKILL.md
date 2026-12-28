@@ -18,6 +18,8 @@ Protect durable records with a versioned GitHub backup while leaving their curre
 
 ## Select one mode
 
+When Remember Me requests a [read-only assessment of a verified index addition](../../shared/handoff-contracts.md#remember-me-to-record-backup-index-additions), assess only the supplied scoped file and return its outcome. If the canonical profile or other required evidence is unavailable, return unresolved. This handoff ends before setup, capture, or publication.
+
 For setup, a missing or ambiguous profile, or material configuration changes, read [intake](references/intake.md). Reuse valid answers; unattended runs report missing configuration instead of guessing. Setup alone does not authorize scheduling or publication.
 
 Read only the reference for the requested mode, plus [configuration and snapshot schema](references/configuration-and-schema.md). When `destination.exclusions` is non-empty, also read [destination preservation evidence](references/destination-preservation.md):

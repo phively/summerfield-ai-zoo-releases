@@ -1,5 +1,7 @@
 # Service and contractor selection
 
+Use [currency and measurements](currency-and-measurements.md) when quoted fees, totals, or measurements affect the comparison.
+
 Use this workflow for services, subscriptions, and contractors. No recipe or Meal Planner prerequisite applies. Research is self-contained using available search, browser, or connected tools; no other plugin is required.
 
 ## Establish the service brief

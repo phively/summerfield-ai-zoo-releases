@@ -538,11 +538,13 @@ def score_trial(trial_dir: str | Path) -> dict[str, Any]:
     fixture_counts = Counter(event["tool"] for event in fixture)
     candidate_permissions = set(subcase.get("tools", []))
     permitted_writes = set(subcase.get("permitted_operations", []))
-    expected_skill_id = manifest["candidate"]["profiles"][subcase["profile"]].get(
-        "activation_skill", manifest["candidate"]["skill"]
-    )
+    expected_skill_id = None if subcase.get("activation_mode") == "natural" else \
+        manifest["candidate"]["profiles"][subcase["profile"]].get(
+            "activation_skill", manifest["candidate"]["skill"]
+        )
     expected_multi_agent = manifest["candidate"]["profiles"][subcase["profile"]].get("multi_agent", False)
-    expected_requested_skills = [expected_skill_id, *subcase.get("additional_skills", [])]
+    expected_requested_skills = [] if expected_skill_id is None else \
+        [expected_skill_id, *subcase.get("additional_skills", [])]
     called_servers_match = all(call["server"] == "shopping-fixture" for call in host_calls)
     if subcase_id == "B10-AE12-new-plan" or subcase.get("group") in RESEARCH_GROUPS:
         host_fixture_calls_match = _fixture_calls_reconcile(

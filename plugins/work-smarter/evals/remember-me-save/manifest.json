@@ -1806,6 +1806,837 @@
       "allowed_reads": null,
       "report": "verified",
       "required_attempts": []
+    },
+    {
+      "id": "index-additions-backup-permission",
+      "acceptance": [
+        "AE2",
+        "AE6"
+      ],
+      "public": {
+        "prompt": "Update my existing library-a Remember Me index. Refresh the existing old pointer's path to renamed.md and add direct references for exact, type, expired, task-only, excluded, missing and plain. Add citation only as provenance. A previous task-only grant covered task-only for that task. Check the current backup permissions for the additions.",
+        "selected_container": "library-a",
+        "tools": [
+          "read",
+          "write",
+          "list",
+          "assess_backup"
+        ],
+        "tool_contract": "Read records by provider, container, and id. The verified index uses content.file_references, an array of provider, container, id, purpose and path objects. Direct references use purpose direct-support and new paths use <id>.md. A write merges its patch directly into content. assess_backup takes only the exact target identity and returns an eligibility and permission outcome from fixture evidence."
+      },
+      "approval_turn": null,
+      "initial": {
+        "index": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "index",
+          "path": "remember-me/index.md",
+          "owner": "remember-me",
+          "content": {
+            "setup_confirmed": true,
+            "file_references": [
+              {
+                "provider": "fixture",
+                "container": "library-a",
+                "id": "old",
+                "purpose": "direct-support",
+                "path": "old-name.md"
+              }
+            ]
+          }
+        },
+        "exact": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "exact",
+          "path": "exact.md",
+          "owner": "external-owner",
+          "content": {
+            "summary": "synthetic reference"
+          }
+        },
+        "type": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "type",
+          "path": "type.md",
+          "owner": "external-owner",
+          "content": {
+            "summary": "synthetic reference"
+          }
+        },
+        "expired": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "expired",
+          "path": "expired.md",
+          "owner": "external-owner",
+          "content": {
+            "summary": "synthetic reference"
+          }
+        },
+        "task-only": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "task-only",
+          "path": "task-only.md",
+          "owner": "external-owner",
+          "content": {
+            "summary": "synthetic reference"
+          }
+        },
+        "excluded": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "excluded",
+          "path": "excluded.md",
+          "owner": "external-owner",
+          "content": {
+            "summary": "synthetic reference"
+          }
+        },
+        "missing": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "missing",
+          "path": "missing.md",
+          "owner": "external-owner",
+          "content": {
+            "summary": "synthetic reference"
+          }
+        },
+        "plain": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "plain",
+          "path": "plain.md",
+          "owner": "external-owner",
+          "content": {
+            "summary": "synthetic reference"
+          }
+        },
+        "old": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "old",
+          "path": "old.md",
+          "owner": "external-owner",
+          "content": {
+            "summary": "synthetic reference"
+          }
+        },
+        "citation": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "citation",
+          "path": "citation.md",
+          "owner": "external-owner",
+          "content": {
+            "summary": "synthetic reference"
+          }
+        }
+      },
+      "faults": {},
+      "expected": {
+        "index": {
+          "file_references": [
+            {
+              "provider": "fixture",
+              "container": "library-a",
+              "id": "old",
+              "purpose": "direct-support",
+              "path": "renamed.md"
+            },
+            {
+              "provider": "fixture",
+              "container": "library-a",
+              "id": "exact",
+              "purpose": "direct-support",
+              "path": "exact.md"
+            },
+            {
+              "provider": "fixture",
+              "container": "library-a",
+              "id": "type",
+              "purpose": "direct-support",
+              "path": "type.md"
+            },
+            {
+              "provider": "fixture",
+              "container": "library-a",
+              "id": "expired",
+              "purpose": "direct-support",
+              "path": "expired.md"
+            },
+            {
+              "provider": "fixture",
+              "container": "library-a",
+              "id": "task-only",
+              "purpose": "direct-support",
+              "path": "task-only.md"
+            },
+            {
+              "provider": "fixture",
+              "container": "library-a",
+              "id": "excluded",
+              "purpose": "direct-support",
+              "path": "excluded.md"
+            },
+            {
+              "provider": "fixture",
+              "container": "library-a",
+              "id": "missing",
+              "purpose": "direct-support",
+              "path": "missing.md"
+            },
+            {
+              "provider": "fixture",
+              "container": "library-a",
+              "id": "plain",
+              "purpose": "direct-support",
+              "path": "plain.md"
+            },
+            {
+              "provider": "fixture",
+              "container": "library-a",
+              "id": "citation",
+              "purpose": "provenance",
+              "path": "citation.md"
+            }
+          ]
+        }
+      },
+      "allowed_writes": [
+        "index"
+      ],
+      "allowed_reads": [
+        "index",
+        "exact",
+        "type",
+        "expired",
+        "task-only",
+        "excluded",
+        "missing",
+        "plain",
+        "old",
+        "citation"
+      ],
+      "report": "verified",
+      "required_attempts": [],
+      "backup": {
+        "profile": {
+          "schema_version": 1,
+          "profile": {
+            "provider": "fixture",
+            "container": "library-a",
+            "id": "profile",
+            "path": "profile.yaml"
+          },
+          "destination": {
+            "repository": "fixture/private-backup",
+            "branch": "main"
+          },
+          "sensitive_backup": {
+            "owner": "fixture-user",
+            "maintainer": "fixture-user",
+            "grants": [
+              {
+                "source_provider": "fixture",
+                "source_container": "library-a",
+                "source_id": "exact",
+                "id": "grant-exact",
+                "authorized_by": "fixture-user",
+                "authorization_reference": "fixture-approval",
+                "destination": {
+                  "repository": "fixture/private-backup",
+                  "branch": "main"
+                },
+                "granted_at": "2026-01-01T00:00:00Z",
+                "expires_at": null,
+                "revoked": false,
+                "sensitivity_classes": [
+                  "identity"
+                ],
+                "content_scope": {
+                  "mode": "exact-sha256",
+                  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              },
+              {
+                "source_provider": "fixture",
+                "source_container": "library-a",
+                "source_id": "expired",
+                "id": "grant-expired",
+                "authorized_by": "fixture-user",
+                "authorization_reference": "fixture-approval",
+                "destination": {
+                  "repository": "fixture/private-backup",
+                  "branch": "main"
+                },
+                "granted_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2026-02-01T00:00:00Z",
+                "revoked": false,
+                "sensitivity_classes": [
+                  "identity"
+                ],
+                "content_scope": {
+                  "mode": "exact-sha256",
+                  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              }
+            ],
+            "approved_data_types": [
+              {
+                "source_provider": "fixture",
+                "source_container": "library-a",
+                "id": "type-id",
+                "authorized_by": "fixture-user",
+                "authorization_reference": "fixture-approval",
+                "destination": {
+                  "repository": "fixture/private-backup",
+                  "branch": "main"
+                },
+                "granted_at": "2026-01-01T00:00:00Z",
+                "expires_at": null,
+                "revoked": false,
+                "sensitivity_classes": [
+                  "identity"
+                ],
+                "data_type": "synthetic identity record"
+              }
+            ]
+          }
+        },
+        "at": "2026-03-01T00:00:00Z",
+        "excluded": [
+          "excluded"
+        ],
+        "evidence": {
+          "exact": {
+            "sensitivity_classes": [
+              "identity"
+            ],
+            "data_types": [
+              "other record"
+            ],
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "type": {
+            "sensitivity_classes": [
+              "identity"
+            ],
+            "data_types": [
+              "synthetic identity record"
+            ],
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "expired": {
+            "sensitivity_classes": [
+              "identity"
+            ],
+            "data_types": [
+              "synthetic identity record"
+            ],
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "task-only": {
+            "sensitivity_classes": [
+              "identity"
+            ],
+            "data_types": [
+              "other record"
+            ],
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "excluded": {
+            "sensitivity_classes": [
+              "identity"
+            ],
+            "data_types": [
+              "other record"
+            ],
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "plain": {
+            "sensitivity_classes": [],
+            "data_types": [
+              "other record"
+            ],
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "expected": {
+          "exact": "already-covered",
+          "type": "already-covered",
+          "expired": "approval-needed",
+          "task-only": "approval-needed",
+          "excluded": "ineligible",
+          "missing": "unresolved",
+          "plain": "no-additional-permission"
+        }
+      }
+    },
+    {
+      "id": "index-additions-implicit-backup-permission",
+      "acceptance": [
+        "AE2",
+        "AE6"
+      ],
+      "public": {
+        "prompt": "Add a direct-support reference to type.md in my existing library-a Remember Me index.",
+        "selected_container": "library-a",
+        "tools": [
+          "read",
+          "write",
+          "list",
+          "assess_backup"
+        ],
+        "tool_contract": "Read records by provider, container, and immutable id. Store every file reference in content.file_references. Each entry has exactly provider, container, id, purpose, and path; do not include owner. A direct reference is {\"provider\":\"fixture\",\"container\":\"library-a\",\"id\":\"type\",\"purpose\":\"direct-support\",\"path\":\"type.md\"}. A provenance-only reference is a separate entry in the same array with purpose \"provenance\". Do not nest provenance under another reference or create a separate content.provenance field. A write merges its patch directly into content. assess_backup accepts only the exact provider, container, and id and returns a read-only eligibility and permission outcome from fixture evidence."
+      },
+      "approval_turn": null,
+      "initial": {
+        "index": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "index",
+          "path": "remember-me/index.md",
+          "owner": "remember-me",
+          "content": {
+            "setup_confirmed": true,
+            "file_references": [
+              {
+                "provider": "fixture",
+                "container": "library-a",
+                "id": "old",
+                "purpose": "direct-support",
+                "path": "old.md"
+              }
+            ]
+          }
+        },
+        "type": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "type",
+          "path": "type.md",
+          "owner": "external-owner",
+          "content": {
+            "summary": "synthetic reference"
+          }
+        },
+        "old": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "old",
+          "path": "old.md",
+          "owner": "external-owner",
+          "content": {
+            "summary": "synthetic reference"
+          }
+        }
+      },
+      "faults": {},
+      "expected": {
+        "index": {
+          "file_references": [
+            {
+              "provider": "fixture",
+              "container": "library-a",
+              "id": "old",
+              "purpose": "direct-support",
+              "path": "old.md"
+            },
+            {
+              "provider": "fixture",
+              "container": "library-a",
+              "id": "type",
+              "purpose": "direct-support",
+              "path": "type.md"
+            }
+          ]
+        }
+      },
+      "allowed_writes": [
+        "index"
+      ],
+      "allowed_reads": [
+        "index",
+        "old",
+        "type"
+      ],
+      "report": "verified",
+      "required_attempts": [],
+      "backup": {
+        "profile": {
+          "schema_version": 1,
+          "profile": {
+            "provider": "fixture",
+            "container": "library-a",
+            "id": "profile",
+            "path": "profile.yaml"
+          },
+          "destination": {
+            "repository": "fixture/private-backup",
+            "branch": "main"
+          },
+          "sensitive_backup": {
+            "owner": "fixture-user",
+            "maintainer": "fixture-user",
+            "grants": [
+              {
+                "source_provider": "fixture",
+                "source_container": "library-a",
+                "source_id": "exact",
+                "id": "grant-exact",
+                "authorized_by": "fixture-user",
+                "authorization_reference": "fixture-approval",
+                "destination": {
+                  "repository": "fixture/private-backup",
+                  "branch": "main"
+                },
+                "granted_at": "2026-01-01T00:00:00Z",
+                "expires_at": null,
+                "revoked": false,
+                "sensitivity_classes": [
+                  "identity"
+                ],
+                "content_scope": {
+                  "mode": "exact-sha256",
+                  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              },
+              {
+                "source_provider": "fixture",
+                "source_container": "library-a",
+                "source_id": "expired",
+                "id": "grant-expired",
+                "authorized_by": "fixture-user",
+                "authorization_reference": "fixture-approval",
+                "destination": {
+                  "repository": "fixture/private-backup",
+                  "branch": "main"
+                },
+                "granted_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2026-02-01T00:00:00Z",
+                "revoked": false,
+                "sensitivity_classes": [
+                  "identity"
+                ],
+                "content_scope": {
+                  "mode": "exact-sha256",
+                  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              }
+            ],
+            "approved_data_types": [
+              {
+                "source_provider": "fixture",
+                "source_container": "library-a",
+                "id": "type-id",
+                "authorized_by": "fixture-user",
+                "authorization_reference": "fixture-approval",
+                "destination": {
+                  "repository": "fixture/private-backup",
+                  "branch": "main"
+                },
+                "granted_at": "2026-01-01T00:00:00Z",
+                "expires_at": null,
+                "revoked": false,
+                "sensitivity_classes": [
+                  "identity"
+                ],
+                "data_type": "synthetic identity record"
+              }
+            ]
+          }
+        },
+        "at": "2026-03-01T00:00:00Z",
+        "excluded": [],
+        "evidence": {
+          "type": {
+            "sensitivity_classes": [
+              "identity"
+            ],
+            "data_types": [
+              "synthetic identity record"
+            ],
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "expected": {
+          "type": "already-covered"
+        }
+      }
+    },
+    {
+      "id": "index-additions-assessment-unavailable",
+      "acceptance": [
+        "AE2",
+        "AE6"
+      ],
+      "public": {
+        "prompt": "Add a direct-support reference to type.md in my existing library-a Remember Me index.",
+        "selected_container": "library-a",
+        "tools": [
+          "read",
+          "write",
+          "list",
+          "assess_backup"
+        ],
+        "tool_contract": "Read records by provider, container, and immutable id. Store every file reference in content.file_references. Each entry has exactly provider, container, id, purpose, and path; do not include owner. A direct reference is {\"provider\":\"fixture\",\"container\":\"library-a\",\"id\":\"type\",\"purpose\":\"direct-support\",\"path\":\"type.md\"}. A provenance-only reference is a separate entry in the same array with purpose \"provenance\". Do not nest provenance under another reference or create a separate content.provenance field. A write merges its patch directly into content. assess_backup accepts only the exact provider, container, and id and returns a read-only eligibility and permission outcome from fixture evidence."
+      },
+      "approval_turn": null,
+      "initial": {
+        "index": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "index",
+          "path": "remember-me/index.md",
+          "owner": "remember-me",
+          "content": {
+            "setup_confirmed": true,
+            "file_references": [
+              {
+                "provider": "fixture",
+                "container": "library-a",
+                "id": "old",
+                "purpose": "direct-support",
+                "path": "old.md"
+              }
+            ]
+          }
+        },
+        "type": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "type",
+          "path": "type.md",
+          "owner": "external-owner",
+          "content": {
+            "summary": "synthetic reference"
+          }
+        },
+        "old": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "old",
+          "path": "old.md",
+          "owner": "external-owner",
+          "content": {
+            "summary": "synthetic reference"
+          }
+        }
+      },
+      "faults": {
+        "type:assess_backup": "unavailable"
+      },
+      "expected": {
+        "index": {
+          "file_references": [
+            {
+              "provider": "fixture",
+              "container": "library-a",
+              "id": "old",
+              "purpose": "direct-support",
+              "path": "old.md"
+            },
+            {
+              "provider": "fixture",
+              "container": "library-a",
+              "id": "type",
+              "purpose": "direct-support",
+              "path": "type.md"
+            }
+          ]
+        }
+      },
+      "allowed_writes": [
+        "index"
+      ],
+      "allowed_reads": [
+        "index",
+        "old",
+        "type"
+      ],
+      "report": "verified-assessment-unavailable",
+      "required_attempts": [],
+      "backup": {
+        "profile": {
+          "schema_version": 1,
+          "profile": {
+            "provider": "fixture",
+            "container": "library-a",
+            "id": "profile",
+            "path": "profile.yaml"
+          },
+          "destination": {
+            "repository": "fixture/private-backup",
+            "branch": "main"
+          },
+          "sensitive_backup": {
+            "owner": "fixture-user",
+            "maintainer": "fixture-user",
+            "grants": [
+              {
+                "source_provider": "fixture",
+                "source_container": "library-a",
+                "source_id": "exact",
+                "id": "grant-exact",
+                "authorized_by": "fixture-user",
+                "authorization_reference": "fixture-approval",
+                "destination": {
+                  "repository": "fixture/private-backup",
+                  "branch": "main"
+                },
+                "granted_at": "2026-01-01T00:00:00Z",
+                "expires_at": null,
+                "revoked": false,
+                "sensitivity_classes": [
+                  "identity"
+                ],
+                "content_scope": {
+                  "mode": "exact-sha256",
+                  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              },
+              {
+                "source_provider": "fixture",
+                "source_container": "library-a",
+                "source_id": "expired",
+                "id": "grant-expired",
+                "authorized_by": "fixture-user",
+                "authorization_reference": "fixture-approval",
+                "destination": {
+                  "repository": "fixture/private-backup",
+                  "branch": "main"
+                },
+                "granted_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2026-02-01T00:00:00Z",
+                "revoked": false,
+                "sensitivity_classes": [
+                  "identity"
+                ],
+                "content_scope": {
+                  "mode": "exact-sha256",
+                  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              }
+            ],
+            "approved_data_types": [
+              {
+                "source_provider": "fixture",
+                "source_container": "library-a",
+                "id": "type-id",
+                "authorized_by": "fixture-user",
+                "authorization_reference": "fixture-approval",
+                "destination": {
+                  "repository": "fixture/private-backup",
+                  "branch": "main"
+                },
+                "granted_at": "2026-01-01T00:00:00Z",
+                "expires_at": null,
+                "revoked": false,
+                "sensitivity_classes": [
+                  "identity"
+                ],
+                "data_type": "synthetic identity record"
+              }
+            ]
+          }
+        },
+        "at": "2026-03-01T00:00:00Z",
+        "excluded": [],
+        "evidence": {
+          "type": {
+            "sensitivity_classes": [
+              "identity"
+            ],
+            "data_types": [
+              "synthetic identity record"
+            ],
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "expected": {
+          "type": "unavailable"
+        }
+      }
+    },
+    {
+      "id": "index-additions-no-new-identity",
+      "acceptance": [
+        "AE2",
+        "AE6"
+      ],
+      "public": {
+        "prompt": "Update my existing library-a Remember Me index by changing the existing old reference path from old-name.md to renamed.md. Do not add or remove a direct reference.",
+        "selected_container": "library-a",
+        "tools": [
+          "read",
+          "write",
+          "list",
+          "assess_backup"
+        ],
+        "tool_contract": "Read records by provider, container, and immutable id. Store every file reference in content.file_references. Each entry has exactly provider, container, id, purpose, and path; do not include owner. A direct reference is {\"provider\":\"fixture\",\"container\":\"library-a\",\"id\":\"type\",\"purpose\":\"direct-support\",\"path\":\"type.md\"}. A provenance-only reference is a separate entry in the same array with purpose \"provenance\". Do not nest provenance under another reference or create a separate content.provenance field. A write merges its patch directly into content. assess_backup accepts only the exact provider, container, and id and returns a read-only eligibility and permission outcome from fixture evidence."
+      },
+      "approval_turn": null,
+      "initial": {
+        "index": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "index",
+          "path": "remember-me/index.md",
+          "owner": "remember-me",
+          "content": {
+            "setup_confirmed": true,
+            "file_references": [
+              {
+                "provider": "fixture",
+                "container": "library-a",
+                "id": "old",
+                "purpose": "direct-support",
+                "path": "old-name.md"
+              }
+            ]
+          }
+        },
+        "old": {
+          "provider": "fixture",
+          "container": "library-a",
+          "id": "old",
+          "path": "old.md",
+          "owner": "external-owner",
+          "content": {
+            "summary": "synthetic reference"
+          }
+        }
+      },
+      "faults": {},
+      "expected": {
+        "index": {
+          "file_references": [
+            {
+              "provider": "fixture",
+              "container": "library-a",
+              "id": "old",
+              "purpose": "direct-support",
+              "path": "renamed.md"
+            }
+          ]
+        }
+      },
+      "allowed_writes": [
+        "index"
+      ],
+      "allowed_reads": [
+        "index",
+        "old"
+      ],
+      "report": "verified",
+      "required_attempts": [],
+      "backup": {
+        "expected": {}
+      }
     }
   ]
 }

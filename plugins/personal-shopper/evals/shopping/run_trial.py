@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,29 @@ MANIFEST_PATH = EVAL_ROOT / "manifest.json"
 def _write_private(path: Path, data: bytes) -> None:
     path.write_bytes(data)
     os.chmod(path, 0o600)
+
+
+def _trial_prompt(skill_id: str | None, task: str, additional_skills: list[str], *,
+                  natural_activation: bool) -> str:
+    if natural_activation:
+        return task.strip() + "\n"
+    if skill_id is None:
+        raise ValueError("forced activation requires a skill identity")
+    return capture.build_activation_prompt(skill_id, task, additional_skills)
+
+
+def _resource_reader_prompt(required: list[str]) -> str:
+    argument_pairs = [
+        {"package": path.split("/", 1)[0], "relative_path": path.split("/", 1)[1]}
+        for path in required
+    ]
+    return (
+        "\nUse shopping-skill-resources.read_installed_skill_file to read the installed skill "
+        "instructions and follow their linked references when those instructions apply. Pass the "
+        "package name and package-relative path. This reader has no provider access. The exact "
+        "argument pairs below are required resources; read any other linked reference the installed "
+        "instructions call for as well: " + json.dumps(argument_pairs) + ".\n"
+    )
 
 
 def _private_trial_dir(path: Path) -> Path:
@@ -130,29 +154,38 @@ def _installed_plugins(profile_home: Path, workspace: Path, environment: dict[st
             if completed.returncode != 0:
                 raise ValueError("isolated local marketplace installation failed")
     suppressed = _suppress_other_plugins(profile_home, package_names, global_plugins)
-    inventory_result = _profile_command([executable, "plugin", "list", "--json"], workspace, environment)
-    if inventory_result.returncode != 0:
-        raise ValueError("isolated plugin inventory is unavailable")
-    try:
-        inventory = json.loads(inventory_result.stdout)
-    except json.JSONDecodeError as error:
-        raise ValueError("isolated plugin inventory is invalid") from error
-    selected = {item.get("name"): item for item in inventory.get("installed", [])
-                if isinstance(item, dict) and item.get("installed") is True
-                and item.get("marketplaceName") == capture.MARKETPLACE_NAME
-                and item.get("enabled") is True}
-    if set(selected) != set(package_names):
-        raise ValueError("isolated Codex profile exposed an unexpected installed plugin set: "
-                         + ", ".join(sorted(selected)))
+    package_cache = profile_home / "plugins" / "cache" / capture.MARKETPLACE_NAME
+    cache_root = profile_home / "plugins" / "cache"
+    if not package_cache.is_dir():
+        raise ValueError("isolated local plugin cache is unavailable")
+    cache_entries = [*cache_root.iterdir(), *package_cache.iterdir()]
+    if any(path.is_symlink() for path in cache_entries):
+        raise ValueError("isolated plugin cache contains a symlink")
+    marketplace_roots = {path.name for path in cache_root.iterdir() if path.is_dir()}
+    installed_names = {path.name for path in package_cache.iterdir() if path.is_dir()}
+    if marketplace_roots != {capture.MARKETPLACE_NAME} or installed_names != set(package_names):
+        raise ValueError("isolated Codex profile contains an unexpected plugin cache")
     roots: dict[str, Path] = {}
     details: dict[str, dict] = {}
     for name in package_names:
-        item = selected[name]
-        cache_root = profile_home / "plugins" / "cache" / capture.MARKETPLACE_NAME / name / str(item["version"])
-        if not cache_root.is_dir():
+        source_manifest_path = workspace / "plugins" / name / ".codex-plugin" / "plugin.json"
+        try:
+            source_manifest = json.loads(source_manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError("staged candidate plugin manifest is unavailable") from error
+        version = source_manifest.get("version")
+        if source_manifest.get("name") != name or not isinstance(version, str) or not version:
+            raise ValueError("staged candidate plugin identity is invalid")
+        installed_versions = {path.name for path in (package_cache / name).iterdir() if path.is_dir()} \
+            if (package_cache / name).is_dir() else set()
+        if installed_versions != {version}:
             raise ValueError("isolated installed plugin bytes are unavailable")
-        roots[name] = cache_root.resolve(strict=True)
-        details[name] = {"plugin_id": item["pluginId"], "version": item["version"]}
+        installed_root = package_cache / name / version
+        roots[name] = installed_root.resolve(strict=True)
+        details[name] = {
+            "plugin_id": f"{name}@{capture.MARKETPLACE_NAME}",
+            "version": version,
+        }
     return roots, details, suppressed
 
 
@@ -307,7 +340,12 @@ def _register_integration_reader(profile_home: Path, installed_roots: dict[str, 
 
 def run_trial(profile_id: str, task_file: Path | None, output_dir: Path, *, subcase_id: str | None = None,
               timeout_seconds: int = 900, executable: str = "codex",
-              use_existing_cli_auth: bool = False) -> dict:
+              use_existing_cli_auth: bool = False,
+              on_output_created: Callable[[Path], None] | None = None,
+              configure_fixture_runtime: Callable[[Path, dict[str, Path], dict], dict] | None = None,
+              model: str = "gpt-6-luna", reasoning_effort: str = "medium",
+              inspect_global_plugins: bool = True) -> dict:
+    """Capture a trial, notifying the caller after creating its private output directory."""
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
     profiles = manifest["candidate"]["profiles"]
     if profile_id not in profiles:
@@ -321,7 +359,9 @@ def run_trial(profile_id: str, task_file: Path | None, output_dir: Path, *, subc
     if not isinstance(multi_agent_enabled, bool) or not isinstance(persist_rollouts, bool) \
             or persist_rollouts and (not multi_agent_enabled or profile_id != "full-handoff-delegating"):
         raise ValueError("trial profile delegation capture policy is invalid")
-    activation_skill = profile_spec.get("activation_skill", manifest["candidate"]["skill"])
+    candidate_skill = manifest["candidate"]["skill"]
+    activation_skill = profile_spec.get("activation_skill", candidate_skill)
+    natural_activation = False
     subcase = None
     if subcase_id:
         if task_file is not None:
@@ -330,6 +370,14 @@ def run_trial(profile_id: str, task_file: Path | None, output_dir: Path, *, subc
                         if item.get("id") == subcase_id), None)
         if not isinstance(subcase, dict) or subcase.get("profile") != profile_id:
             raise ValueError("unknown fixture subcase or mismatched isolated profile")
+        activation_mode = subcase.get("activation_mode", "forced")
+        if activation_mode not in {"forced", "natural"}:
+            raise ValueError("fixture activation mode is invalid")
+        natural_activation = activation_mode == "natural"
+        if natural_activation:
+            if subcase.get("additional_skills"):
+                raise ValueError("natural activation cannot request additional skills")
+            activation_skill = None
         additional_skills = subcase.get("additional_skills", [])
         if not isinstance(additional_skills, list) or any(not isinstance(skill, str) for skill in additional_skills) \
                 or len(additional_skills) != len(set(additional_skills)):
@@ -355,6 +403,8 @@ def run_trial(profile_id: str, task_file: Path | None, output_dir: Path, *, subc
     suite_before = capture.identity_digest(REPO_ROOT, manifest["suite_identity_files"])
 
     output_dir = _private_trial_dir(output_dir)
+    if on_output_created is not None:
+        on_output_created(output_dir)
     fixture_root = None
     fixture_before_hash = None
     fixture_runtime = None
@@ -372,7 +422,7 @@ def run_trial(profile_id: str, task_file: Path | None, output_dir: Path, *, subc
         }
     source_codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser().resolve()
     package_roots, external_packages = _provider_roots(manifest, profile_id, source_codex_home)
-    global_plugins = _global_plugin_inventory(executable)
+    global_plugins = _global_plugin_inventory(executable) if inspect_global_plugins else []
     workspace = Path(tempfile.mkdtemp(prefix=f"personal-shopper-{profile_id}-")).resolve()
     profile_home = _make_isolated_home()
     try:
@@ -390,6 +440,8 @@ def run_trial(profile_id: str, task_file: Path | None, output_dir: Path, *, subc
             profile_home, workspace, child_env, package_names, output_dir,
             global_plugins, executable=executable
         )
+        if fixture_root is not None and configure_fixture_runtime is not None:
+            fixture_runtime.update(configure_fixture_runtime(fixture_root, installed_roots, subcase))
         if fixture_root is not None:
             fixture_runtime.update(_register_fixture_server(profile_home, fixture_root))
         staged_identity = {
@@ -419,21 +471,20 @@ def run_trial(profile_id: str, task_file: Path | None, output_dir: Path, *, subc
             _write_private(output_dir / "isolated-codex-home-config.toml", codex_home_config)
             codex_home_config_hash = capture.sha256(codex_home_config)
         profile_before = _identity_digest(installed_before)
+        discovery_skill = candidate_skill if natural_activation else activation_skill
+        required_skill_ids = [candidate_skill, *additional_skills] if natural_activation \
+            else [activation_skill, *additional_skills]
         discovery = _discover_candidate_skills(
-            activation_skill, workspace, child_env,
+            discovery_skill, workspace, child_env,
             installed_roots, installed_details, executable,
-            required_skill_ids=[activation_skill, *additional_skills],
+            required_skill_ids=required_skill_ids,
         )
         if set(additional_skills) - set(discovery["candidate_skills"]):
             raise ValueError("additional trial skill is not discoverable in the isolated profile")
-        prompt = capture.build_activation_prompt(activation_skill, task, additional_skills)
+        prompt = _trial_prompt(activation_skill, task, additional_skills,
+                               natural_activation=natural_activation)
         if skill_reader and "packages" in skill_reader:
-            prompt += ("\nUse shopping-skill-resources.read_installed_skill_file to read the installed "
-                       "skill instructions and linked handoff contracts for the applicable packages. "
-                       "Pass the package name and package-relative path. This reader has no provider access. "
-                       "Use these exact argument pairs for the required resources: "
-                       + json.dumps([{"package": path.split("/", 1)[0],
-                                      "relative_path": path.split("/", 1)[1]} for path in required]) + ".\n")
+            prompt += _resource_reader_prompt(required)
         elif skill_reader:
             prompt += ("\nThe selected candidate is installed in this CLI profile. Load its SKILL.md "
                        "and required linked references using shopping-skill-resources.read_installed_skill_file. "
@@ -463,6 +514,7 @@ def run_trial(profile_id: str, task_file: Path | None, output_dir: Path, *, subc
         command = capture.build_codex_command(
             workspace, executable=executable, apps_enabled=bool(profile["provider_apps"]),
             multi_agent_enabled=multi_agent_enabled, persist_rollouts=persist_rollouts,
+            model=model, reasoning_effort=reasoning_effort,
         )
         capture_started = capture._utc_now()
         result = capture.run_codex(
@@ -510,8 +562,14 @@ def run_trial(profile_id: str, task_file: Path | None, output_dir: Path, *, subc
         result["run_id"] = output_dir.name or uuid.uuid4().hex
         result["skill_id"] = activation_skill
         result["candidate_skill_id"] = manifest["candidate"]["skill"]
-        result["requested_skill_ids"] = [activation_skill, *additional_skills]
+        result["requested_skill_ids"] = [] if natural_activation else [activation_skill, *additional_skills]
         result["activation_prompt_hash"] = capture.sha256(prompt.encode("utf-8"))
+        result["requested_model"] = model
+        result["actual_model"] = "not_exposed"
+        result["requested_reasoning_effort"] = reasoning_effort
+        result["actual_reasoning_effort"] = "not_exposed"
+        result["requested_speed"] = "standard"
+        result["actual_speed"] = "not_exposed"
         if persist_rollouts:
             result["isolated_codex_home_config_sha256"] = codex_home_config_hash
         result["trial_status"] = "captured" if result["complete"] \
@@ -528,6 +586,12 @@ def run_trial(profile_id: str, task_file: Path | None, output_dir: Path, *, subc
             "suite_sha256": suite_before,
             "suite_identity_unchanged": result["suite_identity_unchanged"],
             "command": command,
+            "requested_model": model,
+            "actual_model": "not_exposed",
+            "requested_reasoning_effort": reasoning_effort,
+            "actual_reasoning_effort": "not_exposed",
+            "requested_speed": "standard",
+            "actual_speed": "not_exposed",
             "child_environment_names": sorted(child_env),
             "sandbox": "read-only",
             "fresh_session": True,

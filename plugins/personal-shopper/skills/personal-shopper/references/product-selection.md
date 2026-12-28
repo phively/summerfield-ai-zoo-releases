@@ -1,5 +1,7 @@
 # Product selection and compatibility
 
+Read [currency and measurements](currency-and-measurements.md) when the comparison depends on a quoted amount, measurement, or quantity, including when the native and preferred display currencies match.
+
 Use this workflow for direct requests to choose or compare products, including grocery products. It has no recipe or Meal Planner prerequisite. For a request to turn an approved meal plan into a grocery list, use [the grocery workflow](grocery-workflow.md) instead.
 
 ## Establish a useful brief

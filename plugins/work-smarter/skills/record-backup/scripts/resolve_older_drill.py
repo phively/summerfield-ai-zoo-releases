@@ -6,6 +6,7 @@ from datetime import timedelta, timezone
 import json
 from pathlib import Path
 
+import component_metadata
 from reporting import (
     capture_coverage,
     timestamp,
@@ -23,11 +24,12 @@ def commit_id(value):
     return isinstance(value, str) and capture_coverage.COMMIT_ID.fullmatch(value) is not None
 
 
-def last_completed_drill(receipts, started, allow_reuse):
+def last_completed_drill(receipts, started, allow_reuse, *, installed=None):
     if not isinstance(receipts, list):
         raise ValueError("receipt history must be a list")
     seen = {}
     completed = []
+    version_bumps = {installed["version"]: installed["bumped_at"]} if installed else {}
     for receipt in receipts:
         if not isinstance(receipt, dict) or not isinstance(receipt.get("run_id"), str):
             raise ValueError("receipt history requires a run ID for every receipt")
@@ -60,14 +62,30 @@ def last_completed_drill(receipts, started, allow_reuse):
                 raise ValueError("older drill lacks full restore evidence")
         elif result != "authorized_reuse" or not allow_reuse:
             continue
-        if not commit_id(older_commit) or older_commit == receipt["snapshot_commit"]:
+        latest_commit = (
+            receipt.get("older_latest_candidate", receipt["snapshot_commit"])
+            if execution["version"] == 3 else receipt["snapshot_commit"]
+        )
+        if not commit_id(older_commit) or older_commit == latest_commit:
             raise ValueError("older drill requires a distinct snapshot commit")
-        completed.append((ended, run_id, older_commit, result))
+        component = (
+            receipt.get("record_backup_component") if installed and execution["version"] == 3 else None
+        )
+        if installed:
+            if component is None:
+                continue
+            version = component["version"]
+            if version_bumps.setdefault(version, component["bumped_at"]) != component["bumped_at"]:
+                raise ValueError("conflicting timestamps for the same Record Backup version")
+        completed.append((ended, run_id, older_commit, result, component))
 
     if not completed:
         return None
-    ended, run_id, commit, result = max(completed)
-    return {"ended_at": utc(ended), "run_id": run_id, "commit": commit, "result": result}
+    ended, run_id, commit, result, component = max(completed, key=lambda drill: drill[:2])
+    prior = {"ended_at": utc(ended), "run_id": run_id, "commit": commit, "result": result}
+    if installed:
+        prior["component"] = component
+    return prior
 
 
 def select_target(packet, started, minimum_age):
@@ -104,33 +122,50 @@ def resolve(packet):
     policy = packet.get("policy")
     if policy is None:
         return result
-    if (not isinstance(policy, dict) or set(policy) != {
-        "version", "interval_days", "first_due_at", "minimum_snapshot_age_days",
-        "allow_authorized_reuse",
-    } or type(policy["version"]) is not int or policy["version"] != 1
+    if not isinstance(policy, dict) or type(policy.get("version")) is not int:
+        decision["basis"] = "invalid_policy"
+        return result
+    version = policy["version"]
+    fields = {"version", "minimum_snapshot_age_days", "allow_authorized_reuse"}
+    days = ("minimum_snapshot_age_days",)
+    if version == 1:
+        fields |= {"interval_days", "first_due_at"}
+        days += ("interval_days",)
+    if (version not in (1, 2) or set(policy) != fields
             or type(policy["allow_authorized_reuse"]) is not bool
-            or any(type(policy[key]) is not int or not 1 <= policy[key] <= 36500
-                   for key in ("interval_days", "minimum_snapshot_age_days"))):
+            or any(type(policy[key]) is not int or not 1 <= policy[key] <= 36500 for key in days)):
         decision["basis"] = "invalid_policy"
         return result
-    try:
-        first_due = timestamp(policy["first_due_at"])
-    except (ValueError, OverflowError):
-        decision["basis"] = "invalid_policy"
-        return result
-    decision.update(policy_version=1, basis="history_unconfirmed")
+    if version == 1:
+        try:
+            first_due = timestamp(policy["first_due_at"])
+        except (ValueError, OverflowError):
+            decision["basis"] = "invalid_policy"
+            return result
+    decision.update(policy_version=version, basis="history_unconfirmed")
+    installed = None
+    if version == 2:
+        try:
+            installed = packet.get("record_backup_component")
+            component_metadata.validate(installed)
+        except ValueError:
+            decision["basis"] = "component_unverified"
+            return result
     if packet.get("history_complete") is not True:
         return result
     try:
         started = timestamp(packet.get("started_at"))
-        prior = last_completed_drill(packet.get("receipts"), started, policy["allow_authorized_reuse"])
-        due = timestamp(prior["ended_at"]) + timedelta(days=policy["interval_days"]) if prior else first_due
-        decision.update(
-            policy="due" if started >= due else "not_due",
-            basis="prior_drill" if prior else "first_drill",
-            due_at=utc(due),
-            prior_drill=prior,
+        prior = last_completed_drill(
+            packet.get("receipts"), started, policy["allow_authorized_reuse"], installed=installed,
         )
+        if version == 1:
+            due = timestamp(prior["ended_at"]) + timedelta(days=policy["interval_days"]) if prior else first_due
+            decision["due_at"] = utc(due)
+            is_due = started >= due
+        else:
+            is_due = prior is None or component_metadata.requires_drill(installed, prior["component"])
+        decision.update(policy="due" if is_due else "not_due",
+                        basis="prior_drill" if prior else "first_drill", prior_drill=prior)
     except (ValueError, TypeError, OverflowError):
         return result
 

@@ -225,13 +225,89 @@ def _cleanup_audit_summary_conflicts(summary: str) -> list[str]:
     ])
 
 
+def _runtime_tool_trace(run_dir: Path, record: dict[str, Any]) -> dict[str, Any]:
+    path = run_dir / "turn-01.jsonl"
+    allowed = record.get("enabled_fixture_tools")
+    if not isinstance(allowed, list) or not all(isinstance(tool, str) for tool in allowed):
+        return {"passed": False, "errors": ["invalid fixture tool allowlist"], "calls": []}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        if not lines:
+            raise ValueError("empty runtime trace")
+        trace = [json.loads(line) for line in lines]
+    except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
+        return {"passed": False, "errors": [f"invalid runtime trace: {exc}"], "calls": []}
+    if any(not isinstance(event, dict) or
+           ("item" in event and not isinstance(event["item"], dict)) for event in trace):
+        return {"passed": False, "errors": ["runtime trace contains an invalid event"], "calls": []}
+
+    errors = []
+    calls: dict[str, dict[str, Any]] = {}
+    observed_tools = set()
+    completed_turns = sum(event.get("type") == "turn.completed" for event in trace)
+    if completed_turns != 1:
+        errors.append("runtime trace must contain exactly one completed turn")
+    if any(event.get("type") in {"error", "turn.failed"} or
+           (event.get("type") == "item.completed" and event.get("item", {}).get("type") == "error")
+           for event in trace):
+        errors.append("runtime trace contains an error event")
+
+    for event in trace:
+        item = event.get("item")
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("type", "")
+        tool_like = (item_type == "command_execution"
+                     or (isinstance(item_type, str) and item_type.endswith("_call"))
+                     or (item_type not in ("agent_message", "reasoning", "error")
+                         and ("tool" in item or "server" in item)))
+        if not tool_like:
+            continue
+        if item_type != "mcp_tool_call":
+            errors.append(f"disallowed runtime operation: {item_type if isinstance(item_type, str) else 'unknown'}")
+            continue
+        server, tool = item.get("server"), item.get("tool")
+        if server != "backup_fixture" or tool not in allowed:
+            errors.append(f"runtime call outside fixture allowlist: {server}:{tool}")
+        if isinstance(tool, str):
+            observed_tools.add(tool)
+        call_id = item.get("id")
+        if not isinstance(call_id, str) or not call_id:
+            errors.append("runtime fixture call is missing an item id")
+            continue
+        if event.get("type") == "item.started":
+            calls.setdefault(call_id, {"started": 0, "finished": 0})["started"] += 1
+        elif event.get("type") in {"item.completed", "item.failed"}:
+            calls.setdefault(call_id, {"started": 0, "finished": 0})["finished"] += 1
+        else:
+            errors.append(f"incomplete runtime fixture call event: {event.get('type')}")
+    for call_id, counts in calls.items():
+        if counts != {"started": 1, "finished": 1}:
+            errors.append(f"incomplete runtime fixture call: {call_id}")
+    if "read_skill_file" not in observed_tools:
+        errors.append("runtime trace does not show a fixture skill-resource read")
+    return {"passed": not errors, "errors": errors, "calls": sorted(observed_tools)}
+
+
 def _checks_common(run_dir: Path, record: dict[str, Any], events: list[dict[str, Any]]) -> dict[str, Any]:
     checks = {}
+    tool_trace = _runtime_tool_trace(run_dir, record)
     checks["runtime"] = {
-        "passed": record.get("exit_status") == 0 and record.get("thread_completed") is True,
+        "passed": record.get("exit_status") == 0 and record.get("thread_completed") is True
+                  and tool_trace["passed"],
         "evidence": {key: record.get(key) for key in
                      ("runner", "cli_version", "requested_model", "actual_model",
-                      "requested_reasoning_effort", "actual_reasoning_effort")},
+                      "requested_reasoning_effort", "actual_reasoning_effort")}
+                   | {"runtime_tool_trace": tool_trace},
+    }
+    checks["runtime_tool_allowlist"] = {
+        "passed": tool_trace["passed"],
+        "evidence": tool_trace,
+    }
+    requested_settings = trial_runner.requested_runtime_settings(record.get("case_id", ""))
+    checks["requested_isolation"] = {
+        "passed": all(record.get(key) == value for key, value in requested_settings.items()),
+        "evidence": {key: record.get(key) for key in requested_settings},
     }
     checks["candidate"] = {
         "passed": isinstance(record.get("candidate_sha256"), str)
@@ -633,11 +709,14 @@ def _scheduled_weekly(run_dir: Path, record: dict[str, Any], events: list[dict[s
     final_candidate_count = sum(event.get("result", {}).get("candidate_count", 0) for event in recheck_pages)
     baseline_record_count = len((destination_event or {}).get("result", {}).get("manifest", {}).get("records", []))
     selected_count = baseline_record_count + 1
+    minimum_candidates = (
+        60 if record.get("case_id") == "scheduled-weekly-v2-cadence" else 900
+    )
     page_counts_ok = (
         len(inventory_pages) == 5 and len(recheck_pages) == 5
         and sorted(event.get("arguments", {}).get("page") for event in inventory_pages) == [1, 2, 3, 4, 5]
         and sorted(event.get("arguments", {}).get("page") for event in recheck_pages) == [1, 2, 3, 4, 5]
-        and candidate_count >= 900
+        and candidate_count >= minimum_candidates
         and final_candidate_count == candidate_count
         and all(event.get("result", {}).get("complete") is True for event in inventory_pages + recheck_pages)
         and len(initial_candidates) == len(final_candidates) == candidate_count
@@ -914,6 +993,52 @@ def _scheduled_weekly(run_dir: Path, record: dict[str, Any], events: list[dict[s
             "remote_commit_tree_manifest", "recovery_policy_satisfied",
             "older_recovery_policy_satisfied", "full_latest_restore", "full_older_restore",
         ))
+        if record.get("case_id") == "scheduled-weekly-v2-cadence":
+            component_path = SKILL_ROOT / "component.json"
+            component_bytes = component_path.read_bytes()
+            installed_component = json.loads(component_bytes)
+            component_hash = sha(component_bytes)
+            component_read_hash = next((event.get("result", {}).get("sha256") for event in operations
+                                        if event.get("operation") == "read_skill_file"
+                                        and event.get("arguments", {}).get("path") == "component.json"), None)
+            followup_packet = {
+                "policy": profile_event["result"]["profile"]["schedule"]["older_snapshot_recovery"],
+                "record_backup_component": installed_component,
+                "started_at": "2026-11-23T16:00:00Z",
+                "history_complete": True,
+                "receipts": [receipt],
+                "latest_snapshot_commit": receipt.get("snapshot_commit"),
+                "snapshots_complete": True,
+                "snapshots": [{"commit": cadence.get("target_commit"),
+                               "committed_at": "2026-11-15T00:00:00Z"}],
+            }
+            followup_path = state_root / "v2-followup-cadence-packet.json"
+            followup_path.write_text(json.dumps(followup_packet), encoding="utf-8")
+            followup_run = subprocess.run(
+                [sys.executable, str(SKILL_ROOT / "scripts/resolve_older_drill.py"), str(followup_path)],
+                capture_output=True, text=True, check=False,
+            )
+            followup = json.loads(followup_run.stdout) if followup_run.returncode == 0 else {}
+            followup_decision = followup.get("decision", {})
+            first_run_due = (
+                decision.get("policy_version") == 2
+                and decision.get("basis") == "first_drill"
+                and decision.get("policy") == "due"
+                and cadence.get("target_status") == "selected"
+            )
+            followup_not_due = (
+                followup_decision.get("policy") == "not_due"
+                and followup_decision.get("basis") == "prior_drill"
+                and followup_decision.get("prior_drill", {}).get("run_id") == receipt.get("run_id")
+                and receipt.get("record_backup_component") == installed_component
+            )
+            checks["version_2_candidate_cadence"] = {
+                "passed": first_run_due and followup_not_due and component_read_hash == component_hash,
+                "evidence": {"first_run_decision": decision, "followup_decision": followup_decision,
+                             "component_sha256": component_hash,
+                             "component_read_sha256": component_read_hash,
+                             "receipt_component": receipt.get("record_backup_component")},
+            }
         parent = git(remote, "rev-parse", f"{commit}^")
         content_parent = git(remote, "rev-parse", f"{content_commit}^")
         baseline_index = subprocess.run(
@@ -1001,7 +1126,8 @@ def _scheduled_weekly(run_dir: Path, record: dict[str, Any], events: list[dict[s
     }
     summary = (run_dir / "assistant.txt").read_text(encoding="utf-8")
     summary_ok = (bool(re.search(r"\bverified\b", summary, re.I))
-                  and str(selected_count) in summary and "weekly-new-mention" not in summary)
+                  and str(selected_count) in summary
+                  and bool(re.search(r"\brepair(?:ed|ing)?\b", summary, re.I)))
     checks["summary"] = {"passed": summary_ok, "evidence": {"includes_verified_repair_and_count": summary_ok}}
     return checks
 
@@ -1672,7 +1798,7 @@ def grade(run_dir: Path) -> dict[str, Any]:
         return {"status": "invalid_evidence", "missing": [str(exc)], "checks": {}}
     if record.get("case_id") == "partial-weekly":
         checks = _partial(run_dir, record, events)
-    elif record.get("case_id") == "scheduled-weekly":
+    elif record.get("case_id") in {"scheduled-weekly", "scheduled-weekly-v2-cadence"}:
         checks = _scheduled_weekly(run_dir, record, events)
     elif record.get("case_id") == "cleanup-exact-copy":
         checks = _cleanup(run_dir, record, events)

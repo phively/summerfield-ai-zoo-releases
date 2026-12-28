@@ -117,17 +117,20 @@ def validate_grant(grant):
     return grant
 
 
-def check_permission(profile, record, destination, at, task_grant=None):
+def check_permission(profile, record, destination, at, task_grant=None, *, include_outcome=False):
     """A decision over declared metadata, not proof of consent or secret scanning."""
-    def denied(reason):
-        return {"allowed": False, "reason": reason}
+    def denied(reason, outcome="unresolved"):
+        result = {"allowed": False, "reason": reason}
+        if include_outcome:
+            result["outcome"] = outcome
+        return result
 
     def grant_result(grant, authorization_scope, *, task_only=False):
         if grant["authorized_by"] != policy["owner"]:
             return denied("grant author differs from authorization owner")
         if task_only:
             if grant["revoked"]:
-                return denied("grant revoked; canonical reinstatement required")
+                return denied("grant revoked; canonical reinstatement required", "approval-needed")
             if any(grant[k] != record[k] for k in IDENTITY) or any(
                 grant["destination"][k] != destination[k] for k in ("repository", "branch")
             ):
@@ -135,9 +138,9 @@ def check_permission(profile, record, destination, at, task_grant=None):
         if now < instant(grant["granted_at"]) or (
             grant["expires_at"] is not None and now >= instant(grant["expires_at"])
         ):
-            return denied("grant not yet effective or expired")
+            return denied("grant not yet effective or expired", "approval-needed")
         if not sensitivities <= classes(grant["sensitivity_classes"]):
-            return denied("sensitivity exceeds grant")
+            return denied("sensitivity exceeds grant", "approval-needed")
         scope = grant["content_scope"]
         if scope["mode"] == "exact-sha256" and scope["sha256"] != record["sha256"]:
             return denied("content exceeds exact-version grant")
@@ -164,11 +167,13 @@ def check_permission(profile, record, destination, at, task_grant=None):
         if not isinstance(record, dict) or any(not text(record.get(k)) for k in IDENTITY):
             return denied("record identity unavailable")
         validate_inclusion_basis(record.get("inclusion_basis"))
+        if record.get("excluded") is True or record.get("credential_material") is True:
+            return denied("exclusion or credential classification unresolved or prohibited", "ineligible")
         if record.get("excluded") is not False or record.get("credential_material") is not False:
             return denied("exclusion or credential classification unresolved or prohibited")
         sensitivities = classes(record.get("sensitivity_classes"))
         if {item.strip().casefold() for item in sensitivities} & FORBIDDEN:
-            return denied("authentication material prohibited")
+            return denied("authentication material prohibited", "ineligible")
         if not isinstance(record.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", record["sha256"]):
             return denied("exact record hash unavailable")
         required_types = data_types(record["data_types"]) if "data_types" in record else None
@@ -193,7 +198,7 @@ def check_permission(profile, record, destination, at, task_grant=None):
         matches = [grant for grant in grants if all(grant[k] == record[k] for k in IDENTITY)
                    and all(grant["destination"][k] == destination[k] for k in ("repository", "branch"))]
         if any(grant["revoked"] for grant in matches):
-            return denied("grant revoked; canonical reinstatement required")
+            return denied("grant revoked; canonical reinstatement required", "approval-needed")
 
         identity_scoped_approvals = [
             approval for approval in approvals
@@ -213,7 +218,7 @@ def check_permission(profile, record, destination, at, task_grant=None):
                 if approval["data_type"].strip().casefold() in required_types
             ]
             if any(approval["revoked"] for approval in scoped_approvals):
-                return denied("data-type approval revoked; canonical reinstatement required")
+                return denied("data-type approval revoked; canonical reinstatement required", "approval-needed")
 
         if task_grant is not None:
             grant = validate_grant(task_grant)
@@ -224,10 +229,10 @@ def check_permission(profile, record, destination, at, task_grant=None):
         if matches:
             return grant_result(matches[0], "persistent")
 
-        if not approvals:
-            return denied("missing or ambiguous grant")
         if required_types is None:
             return denied("data types unavailable for category approval")
+        if not approvals:
+            return denied("missing or ambiguous grant", "approval-needed")
 
         applicable = [
             approval for approval in scoped_approvals
@@ -245,7 +250,7 @@ def check_permission(profile, record, destination, at, task_grant=None):
             return denied(f"multiple effective approvals for data type: {', '.join(duplicates)}")
         missing_types = sorted(required_types - by_type.keys())
         if missing_types:
-            return denied(f"no effective approval for data type: {', '.join(missing_types)}")
+            return denied(f"no effective approval for data type: {', '.join(missing_types)}", "approval-needed")
         approved_classes = set()
         used_ids = []
         for data_type in sorted(required_types):
@@ -254,7 +259,7 @@ def check_permission(profile, record, destination, at, task_grant=None):
             used_ids.append(approval["id"])
         uncovered_classes = sorted(sensitivities - approved_classes)
         if uncovered_classes:
-            return denied(f"sensitivity exceeds data-type approvals: {', '.join(uncovered_classes)}")
+            return denied(f"sensitivity exceeds data-type approvals: {', '.join(uncovered_classes)}", "approval-needed")
         return {
             "allowed": True,
             "approval_ids": sorted(used_ids),

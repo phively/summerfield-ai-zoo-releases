@@ -1,5 +1,7 @@
 # Pricing and allocation method
 
+Read [currency and measurements](currency-and-measurements.md) before presenting or comparing a material amount, fee, total, or quantity for price-market verification, supported currency display, and quantity conversions. This applies when the native and preferred display currencies match as well as when a conversion is needed.
+
 Use this method for reproducible estimates. Show only the detail useful to the user.
 
 ## Price hierarchy

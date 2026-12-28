@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic structural validation for the work-smarter plugin."""
 
+import importlib.util
 import json
 import re
 import sys
@@ -161,6 +162,12 @@ def validate_record_backup() -> None:
         require((root / "references" / reference).is_file(), f"Missing record-backup reference: {reference}")
     require((root / "scripts" / "validate_snapshot.py").is_file(), "Missing snapshot validator")
     require((root / "scripts" / "reporting.py").is_file(), "Missing receipt/reporting helper")
+    metadata_helper = root / "scripts" / "component_metadata.py"
+    require(metadata_helper.is_file(), "Missing Record Backup component metadata helper")
+    spec = importlib.util.spec_from_file_location("record_backup_component_metadata", metadata_helper)
+    metadata = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(metadata)
+    require(metadata.read_installed() is not None, "Invalid or missing Record Backup component metadata")
     require("$record-backup" in agent, "Record-backup default prompt does not name $record-backup")
 
 

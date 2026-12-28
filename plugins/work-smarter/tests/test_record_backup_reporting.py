@@ -4,8 +4,10 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
@@ -17,6 +19,27 @@ def load(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture(scope="module")
+def extracted_record_backup_skill(tmp_path_factory):
+    plugin_root = Path(__file__).resolve().parents[1]
+    package_root = tmp_path_factory.mktemp("work-smarter-package")
+    archive = package_root / "work-smarter.zip"
+    installed = package_root / "installed"
+    with ZipFile(archive, "w", ZIP_DEFLATED) as package:
+        for path in sorted(plugin_root.rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                package.write(path, path.relative_to(plugin_root).as_posix())
+    with ZipFile(archive) as package:
+        assert package.testzip() is None
+        package.extractall(installed)
+    validator = subprocess.run(
+        [sys.executable, str(installed / "scripts/validate_plugin.py")],
+        capture_output=True, text=True, check=False,
+    )
+    assert validator.returncode == 0, validator.stderr
+    return installed / "skills/record-backup"
 
 
 reporting = load("reporting")
@@ -1894,14 +1917,17 @@ class WeeklyBroker:
         return json.loads(result.stdout)
 
     def submit(self, expected, evidence=None, *, outcome="complete", allow_error=False,
-               checkpoint_readback=True):
+               checkpoint_readback=True, reason=None):
         assert self.current["request"]["action"] == expected
-        path = self.root / "broker-result.json"
-        path.write_text(json.dumps({
+        response = {
             "action": expected, "run_id": self.current["run_id"],
             "sequence": self.current["sequence"], "outcome": outcome,
             "evidence": evidence or {}, "checkpoint_readback": checkpoint_readback,
-        }), encoding="utf-8")
+        }
+        if reason is not None:
+            response["reason"] = reason
+        path = self.root / "broker-result.json"
+        path.write_text(json.dumps(response), encoding="utf-8")
         result = self.call("--submit", str(path), allow_error=allow_error)
         if not allow_error:
             self.current = result
@@ -1912,7 +1938,7 @@ RUNNER_DESTINATION = {"repository": "fixture/backup", "branch": "main"}
 RUNNER_HEAD = "a" * 40
 
 
-def bootstrap_runner(tmp_path, mode="dry-run", *, capable=True, reuse=False):
+def bootstrap_runner(tmp_path, mode="dry-run", *, capable=True, reuse=False, policy=None):
     broker = WeeklyBroker(tmp_path / "run", mode)
     stage = tmp_path / "snapshot"
     manifest = snapshot(stage)
@@ -1923,7 +1949,7 @@ def bootstrap_runner(tmp_path, mode="dry-run", *, capable=True, reuse=False):
         approval = reuse_approval(binary)
     broker.submit("profile_validation", {
         "profile_identity": ids[0], "destination": RUNNER_DESTINATION,
-        "older_snapshot_recovery": {
+        "older_snapshot_recovery": policy if policy is not None else {
             "version": 1, "interval_days": 7, "first_due_at": "2000-01-01T00:00:00Z" if reuse else "2099-01-01T00:00:00Z",
             "minimum_snapshot_age_days": 1, "allow_authorized_reuse": False,
         },
@@ -1931,9 +1957,10 @@ def bootstrap_runner(tmp_path, mode="dry-run", *, capable=True, reuse=False):
     broker.submit("destination_validation", {
         "private_and_pinned": True, "head": RUNNER_HEAD,
         "destination": RUNNER_DESTINATION, "indexed_identities": ids,
+        "indexed_profile_identity": ids[0],
         "manual_remote_verifications": [approval] if reuse else [],
     })
-    assert broker.current["request"]["allow_probe"] is (mode == "publish")
+    assert broker.current["request"]["allow_probe"] is False
     broker.submit("publication_capability", {
         "conditional_non_forced": True, "head": RUNNER_HEAD, "probe_writes": False,
     }, outcome="complete" if capable else "blocked")
@@ -1955,6 +1982,116 @@ def runner_receipt_draft():
     # Use the run start instant to avoid depending on wall-clock normalization.
     value["ended_at"] = "2098-01-01T00:00:00Z"
     return value
+
+
+@pytest.mark.parametrize("conflict_at", ["pinned_index", "selector", "partial_inventory", "disposition"])
+def test_weekly_profile_conflict_blocks_writes_and_preserves_recovery(
+        tmp_path, conflict_at, extracted_record_backup_skill, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "SCRIPTS", extracted_record_backup_skill / "scripts")
+    if conflict_at == "pinned_index":
+        broker = WeeklyBroker(tmp_path / "run", "publish")
+        stage = tmp_path / "snapshot"
+        manifest = snapshot(stage)
+        reporting.process(stage, write=True)
+        ids = [{key: row[key] for key in reporting.SOURCE_IDENTITY} for row in manifest["records"]]
+        live_profile = ids[0] | {"source_container": "current-profile-container"}
+        broker.submit("profile_validation", {
+            "profile_identity": live_profile, "destination": RUNNER_DESTINATION,
+        })
+        broker.submit("destination_validation", {
+            "private_and_pinned": True, "head": RUNNER_HEAD, "destination": RUNNER_DESTINATION,
+            "indexed_identities": ids, "indexed_profile_identity": ids[0],
+        })
+        unfinished = "destination_validation"
+    else:
+        broker, stage, ids, packet = bootstrap_runner(tmp_path, mode="publish")
+        wrong_profile = ids[0] | {"source_container": "generic-library"}
+        if conflict_at in {"selector", "partial_inventory"}:
+            packet.update(profile=wrong_profile, candidates=[wrong_profile, *ids[1:]])
+            if conflict_at == "partial_inventory":
+                packet["candidate_enumeration"] = {
+                    "complete": False,
+                    "gaps": [{"boundary": "fixture", "reason": "pagination-incomplete"}],
+                }
+            broker.submit("candidate_inventory", {"scope_packet": packet})
+            unfinished = "candidate_inventory" if conflict_at == "partial_inventory" else "eligibility_selection"
+        else:
+            broker.submit("candidate_inventory", {"scope_packet": packet})
+            broker.submit("permissions_and_capture", {"dispositions": [
+                {"identity": identity, "status": "unchanged"}
+                for identity in [wrong_profile, *ids[1:]]
+            ]})
+            unfinished = "permissions_and_capture"
+
+    assert broker.current["request"]["action"] == "latest_snapshot_recovery"
+    broker.submit("latest_snapshot_recovery", {
+        "commit": RUNNER_HEAD, "snapshot_root": str(stage),
+        "mappings_verified": True, "result": "fresh",
+    })
+    broker.submit("older_policy", {"history_complete": True, "receipts": []})
+    broker.submit("finalize_receipt", runner_receipt_draft())
+    request = broker.current["request"]
+    assert request["action"] == "fallback_readback"
+    assert request["allow_git_write"] is False
+    journal = request["receipt"]["weekly_execution"]
+    assert journal["stop_reason"] == "profile_identity_conflict"
+    assert journal["first_unfinished_phase"] == unfinished
+    assert journal["latest_recovery"] == "fresh"
+    payload = reporting.store_receipt(tmp_path / "fallback", request["receipt"])
+    broker.submit("fallback_readback", {"receipt_sha256": hashlib.sha256(payload).hexdigest()})
+    assert broker.current["request"]["action"] == "done"
+    assert broker.current["request"]["receipt_persisted"] is True
+    assert broker.current["request"]["github_readback"] is None
+    assert broker.current["request"]["reason"] == "profile_identity_conflict"
+
+
+def test_denied_profile_read_is_distinct_from_verified_identity_conflict(
+        tmp_path, extracted_record_backup_skill, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "SCRIPTS", extracted_record_backup_skill / "scripts")
+    broker = WeeklyBroker(tmp_path / "run", "publish")
+    broker.submit("profile_validation", outcome="blocked", reason="permission_or_source_access")
+
+    assert broker.current["request"]["action"] == "finalize_receipt"
+    broker.submit("finalize_receipt", runner_receipt_draft())
+    request = broker.current["request"]
+
+    assert request["action"] == "fallback_readback"
+    assert request["allow_git_write"] is False
+    assert request["receipt"]["weekly_execution"]["first_unfinished_phase"] == "profile_validation"
+    assert request["receipt"]["weekly_execution"]["stop_reason"] == "permission_or_source_access"
+    assert set(request["receipt"]["record_backup_component"]) == {"version", "bumped_at"}
+    assert request["receipt"]["checks"]["profile_validation"] is False
+    assert request["receipt"]["weekly_execution"]["latest_recovery"] == "not_attempted"
+
+    payload = reporting.store_receipt(tmp_path / "fallback", request["receipt"])
+    broker.submit("fallback_readback", {"receipt_sha256": hashlib.sha256(payload).hexdigest()})
+    assert broker.current["request"]["action"] == "done"
+    assert broker.current["request"]["receipt_persisted"] is True
+    assert broker.current["request"]["github_readback"] is None
+    assert broker.current["request"].get("reason") != "profile_identity_conflict"
+
+
+@pytest.mark.parametrize("baseline", ["empty", "same_id_in_other_scope", "unconfirmed_profile"])
+def test_weekly_checks_only_the_pinned_profile_entry(tmp_path, baseline):
+    broker = WeeklyBroker(tmp_path / "run", "publish")
+    profile = {
+        "source_provider": "library", "source_container": "personal",
+        "source_id": "profile",
+    }
+    broker.submit("profile_validation", {
+        "profile_identity": profile, "destination": RUNNER_DESTINATION,
+    })
+    evidence = {
+        "private_and_pinned": True, "head": RUNNER_HEAD, "destination": RUNNER_DESTINATION,
+        "indexed_identities": [],
+    }
+    if baseline != "empty":
+        evidence["indexed_identities"] = [profile, profile | {"source_container": "another-scope"}]
+    if baseline == "same_id_in_other_scope":
+        evidence["indexed_profile_identity"] = profile
+    broker.submit("destination_validation", evidence)
+    next_action = "candidate_inventory" if baseline == "unconfirmed_profile" else "publication_capability"
+    assert broker.current["request"]["action"] == next_action
 
 
 def finish_runner_recovery(broker, stage):
@@ -2245,6 +2382,7 @@ def test_weekly_runner_gates_independent_repair_and_preserves_denied_bytes(tmp_p
     broker.submit("destination_validation", {
         "private_and_pinned": True, "head": head,
         "destination": RUNNER_DESTINATION, "indexed_identities": ids[:2],
+        "indexed_profile_identity": ids[0],
     })
     broker.submit("publication_capability", {
         "conditional_non_forced": True, "head": head, "probe_writes": False,
@@ -2343,3 +2481,179 @@ def test_weekly_runner_gates_independent_repair_and_preserves_denied_bytes(tmp_p
     assert receipt_request["receipt"]["published_content_commit"] == staged
     assert receipt_request["receipt"]["snapshot_commit"] == staged
     assert receipt_request["receipt"]["status"] == "incomplete"
+
+
+VERSION_POLICY = {"version": 2, "minimum_snapshot_age_days": 1, "allow_authorized_reuse": False}
+
+
+@pytest.mark.parametrize(("version", "due"), [
+    ("2.1.2", False), ("2.1.3", False), ("2.2.0", True), ("3.0.0", True), ("1.9.0", False),
+])
+def test_version_cadence_compares_installed_major_and_minor(tmp_path, version, due):
+    component = {"version": "2.1.2", "bumped_at": "2026-08-01T00:00:00Z"}
+    prior = older_drill_receipt()
+    prior.update(record_backup_component=component, older_latest_candidate=prior["snapshot_commit"])
+    installed = component | {"version": version}
+    result = resolve_older_drill(
+        tmp_path, policy=VERSION_POLICY, receipts=[prior], record_backup_component=installed,
+    )
+    assert result["decision"]["policy"] == ("due" if due else "not_due")
+    assert result["decision"]["due_at"] is None
+    assert result["decision"]["prior_drill"]["component"] == component
+
+
+@pytest.mark.parametrize("allow_reuse", [False, True])
+def test_version_cadence_credits_authorized_reuse_only_when_allowed(tmp_path, allow_reuse):
+    component = {"version": "2.2.0", "bumped_at": "2026-08-01T00:00:00Z"}
+    reused = older_drill_receipt() | {"run_id": "authorized-reuse"}
+    reused["weekly_execution"]["older_recovery"] = "authorized_reuse"
+    reused["checks"].pop("full_older_restore")
+    reused["checks"]["manual_verification_reuse"] = True
+    reused["reused_manual_verifications"] = [
+        {"id": "approved-binary", "snapshot_commit": "b" * 40, "verified_on": "2026-09-01"},
+    ]
+    reused.update(record_backup_component=component, older_latest_candidate="a" * 40)
+    policy = VERSION_POLICY | {"allow_authorized_reuse": allow_reuse}
+
+    result = resolve_older_drill(
+        tmp_path, policy=policy, receipts=[reused], record_backup_component=component,
+    )
+
+    if allow_reuse:
+        assert result["decision"]["policy"] == "not_due"
+        assert result["decision"]["prior_drill"]["result"] == "authorized_reuse"
+        assert result["decision"]["prior_drill"]["component"] == component
+    else:
+        assert result["decision"]["policy"] == "due"
+        assert result["decision"]["basis"] == "first_drill"
+
+
+def test_version_cadence_distinguishes_baseline_from_unverified_evidence(tmp_path):
+    component = {"version": "2.2.0", "bumped_at": "2026-08-01T00:00:00Z"}
+    legacy = older_drill_receipt()
+    common = {"policy": VERSION_POLICY, "record_backup_component": component, "receipts": [legacy]}
+    result = resolve_older_drill(tmp_path, **common)
+    assert result["decision"]["basis"] == "first_drill"
+    assert result["decision"]["policy"] == "due"
+    unknown = resolve_older_drill(tmp_path, **(common | {"history_complete": False}))
+    assert unknown["decision"]["basis"] == "history_unconfirmed"
+    unknown = resolve_older_drill(tmp_path, **(common | {"record_backup_component": None}))
+    assert unknown["decision"]["basis"] == "component_unverified"
+
+
+def test_version_cadence_does_not_credit_an_incomplete_newer_drill(tmp_path):
+    installed = {"version": "2.2.0", "bumped_at": "2026-08-01T00:00:00Z"}
+    failed = successful_weekly_v2_receipt() | {
+        "run_id": "incomplete-newer-drill",
+        "record_backup_component": {"version": "2.1.2", "bumped_at": "2026-07-01T00:00:00Z"},
+    }
+    failed["status"] = "incomplete"
+    failed["current_state_complete"] = False
+    failed["snapshot_commit"] = None
+    failed["checks"].update(local_snapshot=False, remote_snapshot=False,
+                             full_latest_restore=False, older_recovery_policy_satisfied=False)
+    failed["weekly_execution"].update(
+        older_recovery="not_attempted", older_recovery_policy="due",
+        older_recovery_commit=None, completed_phases=reporting.WEEKLY_V2_PHASES[:-1],
+        last_completed_phase=reporting.WEEKLY_V2_PHASES[-2],
+        first_unfinished_phase="older_snapshot_recovery", stop_reason="older_recovery",
+    )
+
+    result = resolve_older_drill(
+        tmp_path,
+        policy={"version": 2, "minimum_snapshot_age_days": 1,
+                "allow_authorized_reuse": False},
+        record_backup_component=installed,
+        receipts=[failed],
+    )
+
+    assert result["decision"]["policy"] == "due"
+    assert result["decision"]["basis"] == "first_drill"
+    assert result["decision"]["prior_drill"] is None
+
+
+@pytest.mark.parametrize("newer_receipt", [False, True])
+def test_version_cadence_rejects_conflicting_release_timestamps(tmp_path, newer_receipt):
+    component = {"version": "2.2.0", "bumped_at": "2026-08-01T00:00:00Z"}
+    prior = older_drill_receipt()
+    prior.update(record_backup_component=component, older_latest_candidate=prior["snapshot_commit"])
+    receipts = [prior]
+    if newer_receipt:
+        receipts.append(prior | {
+            "run_id": "newer-drill", "ended_at": "2026-09-01T02:00:00Z",
+            "record_backup_component": component | {"version": "3.0.0"},
+        })
+    result = resolve_older_drill(
+        tmp_path, policy=VERSION_POLICY, receipts=receipts,
+        record_backup_component=component | {"bumped_at": "2026-08-02T00:00:00Z"},
+    )
+    assert result["decision"]["policy"] == "unknown"
+    assert result["decision"]["basis"] == "history_unconfirmed"
+
+
+@pytest.mark.parametrize("metadata_change", [
+    "unchanged", "missing", "new-version", "new-timestamp", "invalid-version", "invalid-timestamp",
+])
+def test_installed_version_cadence_survives_independent_recovery(
+        tmp_path, monkeypatch, metadata_change, extracted_record_backup_skill):
+    installed = tmp_path / "installed" / "record-backup"
+    shutil.copytree(extracted_record_backup_skill, installed)
+    monkeypatch.setattr(sys.modules[__name__], "SCRIPTS", installed / "scripts")
+    metadata_path = installed / "component.json"
+    component = json.loads(metadata_path.read_text(encoding="utf-8"))
+    broker, stage, _, _ = bootstrap_runner(tmp_path, policy=VERSION_POLICY)
+    assert broker.current["record_backup_component"] == component
+    assert broker.current["runner_sha256"] == hashlib.sha256(
+        (installed / "scripts/weekly_runner.py").read_bytes()).hexdigest()
+    broker.submit("candidate_inventory", outcome="blocked")
+    if metadata_change != "unchanged":
+        if metadata_change == "missing":
+            metadata_path.unlink()
+        else:
+            changed = component.copy()
+            if metadata_change == "new-version":
+                changed.update(version="2.3.0", bumped_at="2026-08-02T00:00:00Z")
+            elif metadata_change == "new-timestamp":
+                changed["bumped_at"] = "2026-08-02T00:00:00Z"
+            elif metadata_change == "invalid-version":
+                changed["version"] = "2.2.0-beta"
+            else:
+                changed["bumped_at"] = "2026-08-02"
+            metadata_path.write_text(json.dumps(changed), encoding="utf-8")
+        broker.submit("latest_snapshot_recovery", {
+            "commit": RUNNER_HEAD, "snapshot_root": str(stage), "mappings_verified": True, "result": "fresh",
+        })
+    else:
+        broker.submit("latest_snapshot_recovery", outcome="blocked")
+    older_commit = "b" * 40
+    broker.submit("older_policy", {
+        "history_complete": True, "receipts": [], "snapshots_complete": True,
+        "snapshots": [{"commit": older_commit, "committed_at": "2000-01-01T00:00:00Z"}],
+    })
+    if metadata_change == "unchanged":
+        broker.submit("older_snapshot_recovery", {
+            "commit": older_commit, "snapshot_root": str(stage), "mappings_verified": True, "result": "fresh",
+        })
+    draft = runner_receipt_draft()
+    draft["checks"].update(local_snapshot=False, remote_snapshot=False)
+    broker.submit("finalize_receipt", draft)
+    result = broker.current["request"]
+    receipt = result["receipt"]
+    payload = reporting.store_receipt(tmp_path / "fallback", receipt)
+    broker.submit("fallback_readback", {"receipt_sha256": hashlib.sha256(payload).hexdigest()})
+    assert broker.current["request"]["action"] == "done"
+    assert broker.current["request"]["receipt_persisted"] is True
+    assert receipt["older_latest_candidate"] == RUNNER_HEAD
+    if metadata_change != "unchanged":
+        assert receipt["record_backup_component"] is None
+        assert receipt["older_drill_decision"]["basis"] == "component_unverified"
+        assert receipt["weekly_execution"]["latest_recovery"] == "fresh"
+    else:
+        assert receipt["snapshot_commit"] is None
+        assert receipt["record_backup_component"] == component
+        assert receipt["weekly_execution"]["older_recovery"] == "fresh"
+        next_result = resolve_older_drill(
+            tmp_path, policy=VERSION_POLICY, record_backup_component=component, receipts=[receipt],
+            started_at="2099-01-01T00:00:00Z",
+        )
+        assert next_result["decision"]["policy"] == "not_due"

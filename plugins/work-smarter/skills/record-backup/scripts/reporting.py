@@ -21,17 +21,18 @@ ADDITION_FIELDS = {
 }
 
 
-def _load_capture_coverage():
-    path = Path(__file__).with_name("capture_coverage.py")
-    spec = importlib.util.spec_from_file_location("record_backup_capture_coverage", path)
+def _load_helper(name):
+    path = Path(__file__).with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(f"record_backup_{name}", path)
     if spec is None or spec.loader is None:
-        raise RuntimeError("could not load capture coverage helper")
+        raise RuntimeError(f"could not load {name.replace('_', ' ')} helper")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-capture_coverage = _load_capture_coverage()
+capture_coverage = _load_helper("capture_coverage")
+component_metadata = _load_helper("component_metadata")
 SOURCE_IDENTITY = capture_coverage.IDENTITY_FIELDS
 CAPTURE_OUTCOME_STATUSES = capture_coverage.OUTCOME_STATUSES
 SELECTED_CAPTURE_STATUSES = {
@@ -41,17 +42,7 @@ UNCOVERED_CAPTURE_STATUSES = {"stale-retained", "newly-blocked", "deferred-depen
 CAPTURE_COUNT_FIELDS = tuple(sorted(CAPTURE_OUTCOME_STATUSES))
 
 
-def _load_destination_policy():
-    path = Path(__file__).with_name("destination_policy.py")
-    spec = importlib.util.spec_from_file_location("record_backup_destination_policy", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError("could not load destination policy helper")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-destination_policy = _load_destination_policy()
+destination_policy = _load_helper("destination_policy")
 
 
 def timestamp(value):
@@ -670,6 +661,7 @@ WEEKLY_STOP_REASONS = {
     "none",
     "unknown",
     "profile_or_authority",
+    "profile_identity_conflict",
     "inventory",
     "eligibility_selection",
     "permission_or_source_access",
@@ -737,13 +729,42 @@ def weekly_coverage_codes(coverage_limits):
     return codes
 
 
-def _validate_older_drill_decision(decision, policy, started_at):
+def _validate_version_drill_decision(decision, component, started_at):
+    policy, basis, prior = (decision[key] for key in ("policy", "basis", "prior_drill"))
+    if decision["due_at"] is not None:
+        raise ValueError("version cadence cannot claim a calendar due time")
+    if policy == "unknown":
+        expected = "component_unverified" if component is None else "history_unconfirmed"
+        if prior is not None or basis != expected:
+            raise ValueError("unknown version cadence lacks consistent evidence")
+        return
+    if component is None:
+        component_metadata.validate(component)
+    if basis == "first_drill" and policy == "due" and prior is None:
+        return
+    if (basis != "prior_drill" or not isinstance(prior, dict)
+            or set(prior) != {"ended_at", "run_id", "commit", "result", "component"}
+            or not isinstance(prior["run_id"], str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", prior["run_id"])
+            or not isinstance(prior["commit"], str)
+            or not capture_coverage.COMMIT_ID.fullmatch(prior["commit"])
+            or prior["result"] not in ("fresh", "authorized_reuse")
+            or timestamp(prior["ended_at"]) > timestamp(started_at)):
+        raise ValueError("version cadence requires bounded prior drill evidence")
+    if (policy == "due") != (component_metadata.requires_drill(component, prior["component"])):
+        raise ValueError("version cadence conflicts with its release evidence")
+
+
+def _validate_older_drill_decision(decision, policy, started_at, component=None):
     if not isinstance(decision, dict) or set(decision) != {
         "policy", "policy_version", "basis", "due_at", "prior_drill",
     } or decision["policy"] != policy:
         raise ValueError("older drill decision must match weekly execution policy")
     basis = decision["basis"]
     version = decision["policy_version"]
+    if type(version) is int and version == 2:
+        _validate_version_drill_decision(decision, component, started_at)
+        return
     prior = decision["prior_drill"]
     due_at = decision["due_at"]
     if policy == "unknown":
@@ -839,8 +860,11 @@ def _validate_new_weekly_execution(value):
     older = evidence.get("older_recovery")
     if not isinstance(older_policy, str) or older_policy not in {"due", "not_due", "unknown"}:
         raise ValueError("weekly execution evidence has an invalid older recovery policy")
+    component = value.get("record_backup_component")
+    if component is not None:
+        component_metadata.validate(component)
     if "older_drill_decision" in value:
-        _validate_older_drill_decision(value["older_drill_decision"], older_policy, value["started_at"])
+        _validate_older_drill_decision(value["older_drill_decision"], older_policy, value["started_at"], component)
     if not isinstance(older, str) or older not in {
         "fresh", "authorized_reuse", "not_due", "incomplete", "not_attempted", "unknown"
     }:
@@ -854,6 +878,14 @@ def _validate_new_weekly_execution(value):
             and (not isinstance(older_commit, str)
                  or not capture_coverage.COMMIT_ID.fullmatch(older_commit))):
         raise ValueError("older recovery commit must be a full Git SHA or null")
+    candidate = value.get("older_latest_candidate")
+    if ("older_latest_candidate" in value and (
+            not isinstance(candidate, str) or not capture_coverage.COMMIT_ID.fullmatch(candidate)
+            or candidate == older_commit
+            or value["snapshot_commit"] not in (None, candidate))):
+        raise ValueError("older recovery must be bound to a distinct latest candidate")
+    if (component is not None and older in {"fresh", "authorized_reuse"} and candidate is None):
+        raise ValueError("versioned older recovery requires the latest candidate")
     if older_policy == "not_due" and older_commit is not None:
         raise ValueError("not-due older recovery cannot name a drill commit")
     if (older_policy == "due" and older in {"fresh", "authorized_reuse"} and older_commit is None):

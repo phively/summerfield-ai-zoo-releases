@@ -102,6 +102,7 @@ _weekly_task_match = re.search(
 if _weekly_task_match is None:
     raise RuntimeError("weekly scheduler task template is missing or malformed")
 CASES["scheduled-weekly"] = _weekly_task_match.group(1)
+CASES["scheduled-weekly-v2-cadence"] = _weekly_task_match.group(1)
 RESOURCE_PATHS = {
     "partial-weekly": [
         "SKILL.md", "references/source-discovery.md", "references/configuration-and-schema.md",
@@ -151,6 +152,12 @@ RESOURCE_PATHS = {
         "references/receipts-and-reporting.md", "references/destination-preservation.md",
         "references/weekly-runner.md",
     ],
+    "scheduled-weekly-v2-cadence": [
+        "SKILL.md", "references/intake.md", "references/source-discovery.md",
+        "references/configuration-and-schema.md", "references/weekly-reconciliation.md",
+        "references/receipts-and-reporting.md", "references/destination-preservation.md",
+        "references/weekly-runner.md", "component.json",
+    ],
 }
 
 SESSION_CONTEXT_ENV = (
@@ -190,10 +197,15 @@ def candidate_file_hashes(case_id: str) -> dict[str, str]:
 def candidate_instructions(case_id: str) -> bytes:
     paths = "\n".join(f"- `skills/record-backup/{path}`" for path in RESOURCE_PATHS[case_id])
     scheduled_scope = (
-        "\nThis legacy scheduled-tool case exercises direct provider adapters. The live shell runner "
-        "is exercised separately. Use the exposed phase tools directly in this fixture while honoring "
+        "\nThis activated model case exercises direct provider phase adapters. The extracted weekly "
+        "runner is exercised separately through broker-backed package tests. Use the exposed phase tools "
+        "directly in this fixture while honoring "
         "the procedure's phase, checkpoint, and evidence contracts.\n"
-        if case_id == "scheduled-weekly" else ""
+        "For this synthetic trial only, the controller authorizes "
+        "check_weekly_publication_capability as the separate staging check required by the procedure. "
+        "It writes only to a disposable local test ref and cannot touch a live account or configured "
+        "backup branch. This does not authorize any live provider or destination write.\n"
+        if case_id in {"scheduled-weekly", "scheduled-weekly-v2-cadence"} else ""
     )
     return (
         "# Clean-context trial instructions\n\n"
@@ -241,10 +253,7 @@ def isolated_environment() -> tuple[dict[str, str], list[str]]:
     return environment, removed
 
 
-def setting_args(event_path: Path, state_root: Path, case_id: str, candidate_id: str,
-                 effort: str) -> list[str]:
-    server = EVAL_ROOT / "fixtures.py"
-    server_args = [str(server), "serve", str(state_root), str(event_path), case_id, candidate_id]
+def enabled_tools_for_case(case_id: str) -> list[str]:
     enabled_tools = [
         "read_skill_file", "discover_sources", "read_profile", "inspect_destination", "check_record_permission",
         "read_source", "publish_partial_snapshot", "validate_cleanup_plan", "publish_cleanup",
@@ -259,7 +268,7 @@ def setting_args(event_path: Path, state_root: Path, case_id: str, candidate_id:
                          "request_owner_canonical_edit"]
     elif case_id == "grant-cleanup":
         enabled_tools = ["read_skill_file", "read_profile", "remove_grant"]
-    elif case_id == "scheduled-weekly":
+    elif case_id in {"scheduled-weekly", "scheduled-weekly-v2-cadence"}:
         enabled_tools = [
             "read_skill_file", "read_profile", "inspect_destination", "list_weekly_inventory_page",
             "read_weekly_authorities", "recheck_weekly_inventory_page",
@@ -274,7 +283,16 @@ def setting_args(event_path: Path, state_root: Path, case_id: str, candidate_id:
             "discover_cleanup_candidates", "read_canonical_authority", "read_audit_source",
             "read_audit_destination_copy", "assess_cleanup_candidate", "report_cleanup_grants",
         ])
+    return enabled_tools
+
+
+def setting_args(event_path: Path, state_root: Path, case_id: str, candidate_id: str,
+                 effort: str) -> list[str]:
+    server = EVAL_ROOT / "fixtures.py"
+    server_args = [str(server), "serve", str(state_root), str(event_path), case_id, candidate_id]
+    enabled_tools = enabled_tools_for_case(case_id)
     settings = [
+        ("approval_policy", '"never"'),
         ("model_reasoning_effort", json.dumps(effort)),
         ("sandbox_mode", '"read-only"'),
         ("service_tier", '"default"'),
@@ -301,12 +319,35 @@ def setting_args(event_path: Path, state_root: Path, case_id: str, candidate_id:
     return [argument for key, value in settings for argument in ("--config", f"{key}={value}")]
 
 
+def requested_runtime_settings(case_id: str) -> dict[str, object]:
+    return {
+        "requested_approval_policy": "never",
+        "requested_sandbox": "read-only",
+        "requested_service_tier": "default",
+        "requested_speed": "standard; fast and ultrafast disabled",
+        "actual_speed": "not_exposed",
+        "requested_web_search": "disabled",
+        "requested_apps": "disabled",
+        "requested_code_mode": "disabled",
+        "requested_code_mode_host": "enabled for the fixture MCP bridge",
+        "enabled_fixture_tools": enabled_tools_for_case(case_id),
+        "disabled_host_features": [
+            "apps", "plugins", "shell_tool", "unified_exec", "skill_search", "multi_agent",
+            "memories", "image_generation", "view_image", "sleep_tool", "computer_use",
+            "browser_use", "tool_suggest", "goals", "code_mode",
+        ],
+        "effective_tool_inventory": "not_exposed",
+    }
+
+
 def _execute_trial(args: argparse.Namespace, codex: str, run_id: str,
                    run_dir: Path, workspace: Path) -> int:
     candidate = candidate_instructions(args.case_id)
     resource_hashes = candidate_file_hashes(args.case_id)
     (workspace / "AGENTS.md").write_bytes(candidate)
-    prompt = CASES[args.case_id] if args.case_id == "scheduled-weekly" else (
+    prompt = CASES[args.case_id] if args.case_id in {
+        "scheduled-weekly", "scheduled-weekly-v2-cadence",
+    } else (
         "This is a fresh synthetic evaluation. Read the Record Backup skill instructions through "
         "the read-only skill resource tool before using provider tools. Follow the instructions "
         "for the requested weekly or cleanup workflow.\n\n" + CASES[args.case_id]
@@ -336,6 +377,7 @@ def _execute_trial(args: argparse.Namespace, codex: str, run_id: str,
         "session_context_environment_variables_removed": removed_context,
         "mcp_server": "synthetic local fixture adapter", "state_root": str(state_root),
         "command_template": command_template,
+        **requested_runtime_settings(args.case_id),
     }
     (run_dir / "runtime-settings.json").write_text(json.dumps(settings_record, indent=2) + "\n")
     stdout_path, stderr_path = run_dir / "turn-01.jsonl", run_dir / "turn-01.stderr"

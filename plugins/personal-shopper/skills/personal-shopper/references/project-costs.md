@@ -1,5 +1,7 @@
 # Project costs, permits, and reference classes
 
+Use [currency and measurements](currency-and-measurements.md) when project amounts or physical quantities need market verification or normalization.
+
 Use this workflow for project research, applicable permit costs, and forecasts of final costs. Combine it with [service selection](service-selection.md) when comparing contractors. Do not require project intake for ordinary retail or grocery shopping.
 
 ## Establish the project and cost basis

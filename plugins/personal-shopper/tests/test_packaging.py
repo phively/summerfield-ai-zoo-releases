@@ -38,6 +38,9 @@ def test_package_has_one_independent_skill_and_no_invented_dependencies() -> Non
 
 def test_host_readable_skill_contains_its_transitive_contracts() -> None:
     skill = PLUGIN_ROOT / "skills" / "personal-shopper"
+    currency_reference = skill / "references" / "currency-and-measurements.md"
+    assert currency_reference.is_file()
+    assert "market-specific source" in currency_reference.read_text(encoding="utf-8")
     for markdown in skill.rglob("*.md"):
         for target in re.findall(r"!?\[[^\]]*\]\(([^)]+)\)", markdown.read_text(encoding="utf-8")):
             if ":" in target or target.startswith("#"):

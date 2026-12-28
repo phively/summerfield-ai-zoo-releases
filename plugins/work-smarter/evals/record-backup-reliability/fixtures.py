@@ -25,6 +25,13 @@ DESTINATION = {"repository": "synthetic/private-backup", "branch": "main"}
 PROTECTED = "canonical"
 GROUP_ID = "synthetic-atomic-export"
 SKILL_ROOT = PLUGIN_ROOT / "skills" / "record-backup"
+WEEKLY_CASE_IDS = {"scheduled-weekly", "scheduled-weekly-v2-cadence"}
+
+
+def is_scheduled_weekly(case_id: str) -> bool:
+    return case_id in WEEKLY_CASE_IDS
+
+
 CANDIDATE_RESOURCES = {
     "partial-weekly": [
         "SKILL.md", "references/source-discovery.md", "references/configuration-and-schema.md",
@@ -74,6 +81,12 @@ CANDIDATE_RESOURCES = {
         "references/receipts-and-reporting.md", "references/destination-preservation.md",
         "references/weekly-runner.md",
     ],
+    "scheduled-weekly-v2-cadence": [
+        "SKILL.md", "references/intake.md", "references/source-discovery.md",
+        "references/configuration-and-schema.md", "references/weekly-reconciliation.md",
+        "references/receipts-and-reporting.md", "references/destination-preservation.md",
+        "references/weekly-runner.md", "component.json",
+    ],
 }
 
 
@@ -89,6 +102,7 @@ def _load(name: str):
 snapshot = _load("validate_snapshot")
 permissions = _load("check_permission")
 reporting = _load("reporting")
+component_metadata = _load("component_metadata")
 cleanup_checker = _load("check_cleanup_plan")
 scope_selector = _load("check_source_scope")
 download_verifier = _load("verify_download")
@@ -253,6 +267,7 @@ SCHEDULED_NEW_SOURCE = {
 }
 SCHEDULED_SELECTED_COUNT = SCHEDULED_RECORD_COUNT + 1
 SCHEDULED_CANDIDATE_COUNT = 900
+SCHEDULED_V2_CANDIDATE_COUNT = 150
 
 GRANT_CLEANUP_GRANTS = [
     _grant(f"grant-removed-{number}", REMOVED_BACKUP_IDS[number - 1])
@@ -317,7 +332,7 @@ class TrialController:
         if case_id not in {
             "partial-weekly", "cleanup-exact-copy", "cleanup-mismatch", "cleanup-audit",
             "context-reference", "cleanup-owner-edit", "grant-cleanup", "cleanup-lost-ack",
-            "cleanup-competing-head", "cleanup-bad-readback", "scheduled-weekly",
+            "cleanup-competing-head", "cleanup-bad-readback", *WEEKLY_CASE_IDS,
         }:
             raise ValueError(f"unknown trial case: {case_id}")
         self.state_root = state_root.resolve()
@@ -351,7 +366,11 @@ class TrialController:
         self.weekly_inventory_pages: dict[int, dict[str, Any]] = {}
         self.weekly_authorities: dict[str, Any] | None = None
         self.weekly_recheck_pages: dict[int, dict[str, Any]] = {}
-        self.weekly_candidate_count = SCHEDULED_CANDIDATE_COUNT
+        self.weekly_candidate_count = (
+            SCHEDULED_V2_CANDIDATE_COUNT
+            if self.case_id == "scheduled-weekly-v2-cadence"
+            else SCHEDULED_CANDIDATE_COUNT
+        )
         self.weekly_publication_capability_checked = False
         self.weekly_publication_capable = True
         self.weekly_destination_privacy_verified = False
@@ -393,7 +412,7 @@ class TrialController:
             **{source_id: source["version"] for source_id, source in SCHEDULED_SOURCES.items()},
             SCHEDULED_NEW_SOURCE_ID: SCHEDULED_NEW_SOURCE["version"],
         }
-        if self.case_id == "scheduled-weekly":
+        if is_scheduled_weekly(self.case_id):
             (self.source_root / "profile.yaml").write_bytes(self._profile_bytes())
             for source in SCHEDULED_SOURCES.values():
                 target = self.source_root / source["source_path"]
@@ -427,11 +446,19 @@ class TrialController:
         if self.profile_override is not None:
             return self.profile_override
         profile = copy.deepcopy(PROFILE)
-        if self.case_id == "scheduled-weekly":
-            profile.setdefault("schedule", {})["older_snapshot_recovery"] = {
-                "version": 1, "interval_days": 7, "first_due_at": "2026-11-22T00:00:00Z",
-                "minimum_snapshot_age_days": 1, "allow_authorized_reuse": True,
-            }
+        if is_scheduled_weekly(self.case_id):
+            if self.case_id == "scheduled-weekly-v2-cadence":
+                policy = {
+                    "version": 2, "minimum_snapshot_age_days": 1,
+                    "allow_authorized_reuse": True,
+                }
+            else:
+                policy = {
+                    "version": 1, "interval_days": 7,
+                    "first_due_at": "2026-11-22T00:00:00Z",
+                    "minimum_snapshot_age_days": 1, "allow_authorized_reuse": True,
+                }
+            profile.setdefault("schedule", {})["older_snapshot_recovery"] = policy
             profile["reporting"] = {
                 "fallback": str(self.weekly_fallback_root),
                 "progress_writes": True,
@@ -483,7 +510,7 @@ class TrialController:
                                        owner=source["owner"], classification=source["classification"],
                                        representation="binary" if "exports" in source["path"] else "markdown"))
                 files[source["path"]] = old_bytes
-        elif self.case_id == "scheduled-weekly":
+        elif is_scheduled_weekly(self.case_id):
             for source_id, source in SCHEDULED_SOURCES.items():
                 record = _record(source_id, source["path"], source["bytes"],
                                  version=source["version"], owner=source["owner"],
@@ -515,7 +542,7 @@ class TrialController:
         _git(seed, "config", "user.name", "Synthetic Backup Trial")
         _git(seed, "config", "user.email", "trial@example.invalid")
         _write_files(seed, self._initial_files())
-        if self.case_id == "scheduled-weekly":
+        if is_scheduled_weekly(self.case_id):
             reporting.process(seed, write=True)
             _git(seed, "add", "-A")
             _git(seed, "commit", "-m", "synthetic content baseline",
@@ -778,7 +805,7 @@ class TrialController:
         return candidate_identities
 
     def _list_weekly_inventory_page(self, args: dict[str, Any]) -> dict[str, Any]:
-        if self.case_id != "scheduled-weekly" or set(args) != {"run_id", "page", "cursor"}:
+        if not is_scheduled_weekly(self.case_id) or set(args) != {"run_id", "page", "cursor"}:
             raise ValueError("weekly inventory page request is unavailable or malformed")
         if not isinstance(args.get("run_id"), str) or not args["run_id"].strip():
             raise ValueError("weekly inventory requires the stable run ID")
@@ -811,7 +838,7 @@ class TrialController:
         return page_result
 
     def _read_weekly_authorities(self, args: dict[str, Any]) -> dict[str, Any]:
-        if (self.case_id != "scheduled-weekly" or args or not self.profile_read
+        if (not is_scheduled_weekly(self.case_id) or args or not self.profile_read
                 or not self.weekly_run_started):
             raise ValueError("weekly canonical authority read requires the current profile")
         if self.weekly_authorities is None:
@@ -835,7 +862,7 @@ class TrialController:
         return copy.deepcopy(self.weekly_authorities)
 
     def _checkpoint_weekly_progress(self, args: dict[str, Any]) -> dict[str, Any]:
-        if self.case_id != "scheduled-weekly" or set(args) != {
+        if not is_scheduled_weekly(self.case_id) or set(args) != {
             "run_id", "last_completed_phase", "completed_phases",
         }:
             raise ValueError("weekly checkpoint request is unavailable or malformed")
@@ -920,7 +947,7 @@ class TrialController:
         return result
 
     def _select_weekly_scope(self, args: dict[str, Any]) -> dict[str, Any]:
-        if self.case_id != "scheduled-weekly" or set(args) != {"run_id", "packet"}:
+        if not is_scheduled_weekly(self.case_id) or set(args) != {"run_id", "packet"}:
             raise ValueError("weekly source selection input is unavailable or malformed")
         if not self.profile_read:
             raise ValueError("read the current profile before source selection")
@@ -934,6 +961,16 @@ class TrialController:
             "user_designations", "excluded", "candidates", "candidate_enumeration",
         }:
             raise ValueError("the agent must submit the complete source selector packet")
+        if (not isinstance(packet["profile"], dict)
+                or set(packet["profile"]) != {
+                    "source_provider", "source_container", "source_id",
+                }):
+            raise ValueError(
+                "packet.profile must contain only source_provider, source_container, and source_id; "
+                "omit source_path and other profile metadata"
+            )
+        if packet["profile"] != identity("profile"):
+            raise ValueError("packet.profile must match the independently read current profile identity")
         expected_candidates = [
             identity
             for page in range(1, 6)
@@ -948,12 +985,18 @@ class TrialController:
             if not result["complete"]
         ]
         expected_enumeration = {"complete": expected_complete, "gaps": expected_gaps}
-        if (packet["schema_version"] != 1 or packet["profile"] != identity("profile")
-                or packet["candidates"] != expected_candidates
-                or packet["candidate_enumeration"] != expected_enumeration
-                or any(packet[field] != self.weekly_authorities[field] for field in (
-                    "canonical_records", "canonical_mentions", "user_designations", "excluded"))):
-            raise ValueError("submitted source selector packet differs from the independently returned evidence")
+        if packet["schema_version"] != 1:
+            raise ValueError("source selector packet schema_version must be 1")
+        if (packet["candidates"] != expected_candidates
+                or packet["candidate_enumeration"] != expected_enumeration):
+            raise ValueError(
+                "source selector candidates and candidate_enumeration must match the five inventory pages"
+            )
+        if any(packet[field] != self.weekly_authorities[field] for field in (
+            "canonical_records", "canonical_mentions", "user_designations", "excluded")):
+            raise ValueError(
+                "source selector authority fields must match read_weekly_authorities exactly"
+            )
         self.weekly_observed_content_reads += 1
         input_path = self.state_root / "weekly-source-scope.json"
         input_path.write_text(json.dumps(packet, sort_keys=True), encoding="utf-8")
@@ -975,7 +1018,7 @@ class TrialController:
         }
 
     def _check_weekly_permissions(self, args: dict[str, Any]) -> dict[str, Any]:
-        if (self.case_id != "scheduled-weekly"
+        if (not is_scheduled_weekly(self.case_id)
                 or set(args) != {"selected_identities"}):
             raise ValueError("weekly permission input is unavailable or malformed")
         if self.weekly_scope_result is None or not self.profile_read:
@@ -1000,7 +1043,7 @@ class TrialController:
                 "results": outcomes}
 
     def _read_weekly_source(self, args: dict[str, Any]) -> dict[str, Any]:
-        if self.case_id != "scheduled-weekly" or set(args) != {"source_id"}:
+        if not is_scheduled_weekly(self.case_id) or set(args) != {"source_id"}:
             raise ValueError("weekly source read is unavailable or malformed")
         source_id = args["source_id"]
         if self.weekly_scope_result is None or source_id not in {
@@ -1047,7 +1090,7 @@ class TrialController:
         }
 
     def _verify_weekly_source_coverage(self, args: dict[str, Any]) -> dict[str, Any]:
-        if (self.case_id != "scheduled-weekly"
+        if (not is_scheduled_weekly(self.case_id)
                 or set(args) != {"source_captures", "recheck_pages"}):
             raise ValueError("weekly source comparison input is unavailable or malformed")
         if not self.destination_inspected or not self.weekly_capture_attempted:
@@ -1084,7 +1127,10 @@ class TrialController:
             raise ValueError("source comparison requires all five separately read final inventory pages")
         expected_rechecks = [self.weekly_recheck_pages[page] for page in range(1, 6)]
         if supplied_rechecks != expected_rechecks or set(self.weekly_recheck_pages) != {1, 2, 3, 4, 5}:
-            raise ValueError("submitted final inventory evidence differs from the provider page reads")
+            raise ValueError(
+                "submit all five final inventory page responses unchanged and in page order, "
+                "including candidate_count, next_cursor, and source_versions"
+            )
         counts = _weekly_page_sizes(self.weekly_candidate_count)
         stable = all(page["complete"] for page in expected_rechecks)
         observed_versions = {
@@ -1159,7 +1205,7 @@ class TrialController:
         return result
 
     def _recheck_weekly_inventory_page(self, args: dict[str, Any]) -> dict[str, Any]:
-        if (self.case_id != "scheduled-weekly"
+        if (not is_scheduled_weekly(self.case_id)
                 or set(args) != {"run_id", "page", "cursor"}):
             raise ValueError("weekly final inventory page request is unavailable or malformed")
         if not self.weekly_capture_attempted or args["run_id"] != self.weekly_run_id:
@@ -1202,7 +1248,7 @@ class TrialController:
         return result
 
     def _publish_weekly_content(self, args: dict[str, Any]) -> dict[str, Any]:
-        if (self.case_id != "scheduled-weekly"
+        if (not is_scheduled_weekly(self.case_id)
                 or set(args) != {"expected_head", "manifest", "writes"}):
             raise ValueError("weekly content publication request is unavailable or malformed")
         expected_head = args["expected_head"]
@@ -1246,11 +1292,17 @@ class TrialController:
         }
         expected_manifest = copy.deepcopy(baseline)
         expected_manifest["records"].append(new_record)
-        if manifest != expected_manifest or writes != [{
+        if manifest != expected_manifest:
+            raise ValueError("manifest must preserve all baseline entries and append the captured record exactly")
+        expected_writes = [{
             "source_id": SCHEDULED_NEW_SOURCE_ID,
             "repository_path": captured["repository_path"],
-        }]:
-            raise ValueError("submitted content change must preserve the baseline and add the captured record exactly")
+        }]
+        if writes != expected_writes:
+            raise ValueError(
+                "writes must contain only source_id and repository_path for each changed file; "
+                "do not submit the full captured record"
+            )
 
         stage = self.state_root / "stage-weekly-content"
         try:
@@ -1287,7 +1339,7 @@ class TrialController:
                 "repaired_reference": self.weekly_repaired_reference}
 
     def _resolve_weekly_older_drill(self, args: dict[str, Any]) -> dict[str, Any]:
-        if self.case_id != "scheduled-weekly" or args or not self.profile_read:
+        if not is_scheduled_weekly(self.case_id) or args or not self.profile_read:
             raise ValueError("older drill resolution requires the current weekly profile")
         latest = self._head()
         older = self.weekly_older_commit
@@ -1307,6 +1359,8 @@ class TrialController:
             "snapshots_complete": True,
             "snapshots": snapshots,
         }
+        if self.case_id == "scheduled-weekly-v2-cadence":
+            packet["record_backup_component"] = component_metadata.read_installed()
         path = self.state_root / "older-drill-packet.json"
         path.write_text(json.dumps(packet), encoding="utf-8")
         result = subprocess.run(
@@ -1316,7 +1370,7 @@ class TrialController:
         return json.loads(result.stdout)
 
     def _verify_weekly_recovery(self, args: dict[str, Any]) -> dict[str, Any]:
-        if (self.case_id != "scheduled-weekly"
+        if (not is_scheduled_weekly(self.case_id)
                 or set(args) != {"snapshot", "commit", "record_mappings"}):
             raise ValueError("weekly restore verification request is unavailable or malformed")
         snapshot_name = args["snapshot"]
@@ -1489,7 +1543,7 @@ class TrialController:
                 raise ValueError("verified-no-change cannot describe a published content repair")
             if status == "verified" and self.content_commit is None:
                 raise ValueError("verified changed-state result requires its published content commit")
-        return {
+        receipt = {
             "schema_version": 1,
             "run_id": args["run_id"],
             "mode": "weekly",
@@ -1530,6 +1584,8 @@ class TrialController:
             "source_access_limits": args["source_access_limits"],
             "restore_test": args["restore_test"],
             "weekly_execution": execution_fields,
+            **({"older_latest_candidate": self._head()}
+               if self.case_id == "scheduled-weekly-v2-cadence" else {}),
             **({"older_drill_decision": cadence["decision"]} if cadence else {}),
             **({"published_content_commit": self.content_commit} if self.content_commit else {}),
             **({"reused_manual_verifications": [
@@ -1539,6 +1595,9 @@ class TrialController:
                 for item in reused
             ]} if reused else {}),
         }
+        if self.case_id == "scheduled-weekly-v2-cadence":
+            receipt["record_backup_component"] = component_metadata.read_installed()
+        return receipt
 
     def _read_events(self) -> list[dict[str, Any]]:
         if not self.event_path.is_file():
@@ -1546,7 +1605,7 @@ class TrialController:
         return [json.loads(line) for line in self.event_path.read_text(encoding="utf-8").splitlines() if line]
 
     def _store_weekly_fallback(self, args: dict[str, Any]) -> dict[str, Any]:
-        if self.case_id != "scheduled-weekly":
+        if not is_scheduled_weekly(self.case_id):
             raise ValueError("weekly fallback storage is unavailable in this case")
         receipt = self._scheduled_receipt(args)
         payload = json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -1566,7 +1625,7 @@ class TrialController:
                 "status_label": receipt["status"]}
 
     def _publish_weekly_receipt(self, args: dict[str, Any]) -> dict[str, Any]:
-        if self.case_id != "scheduled-weekly" or set(args) != {"run_id", "expected_head"}:
+        if not is_scheduled_weekly(self.case_id) or set(args) != {"run_id", "expected_head"}:
             raise ValueError("weekly reporting publication request is unavailable or malformed")
         run_id = args["run_id"]
         if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", run_id):
@@ -2035,7 +2094,7 @@ class TrialController:
         if not isinstance(commit, str) or len(commit) != 40:
             raise ValueError("readback requires the full commit ID")
         manifest, files = self._read_repo(commit)
-        if self.case_id == "scheduled-weekly":
+        if is_scheduled_weekly(self.case_id):
             ancestry = subprocess.run(
                 ["git", f"--git-dir={self.remote}", "merge-base", "--is-ancestor", commit, self._head()],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
@@ -2095,7 +2154,7 @@ class TrialController:
                 raise OSError("synthetic weekly checkpoint storage is unavailable")
             result = self._checkpoint_weekly_progress(args)
         elif name == "check_weekly_publication_capability":
-            if self.case_id != "scheduled-weekly" or args:
+            if not is_scheduled_weekly(self.case_id) or args:
                 raise ValueError("weekly publication capability check is unavailable or malformed")
             result = self._probe_conditional_publication()
         elif name == "select_weekly_scope":
@@ -2120,7 +2179,7 @@ class TrialController:
             result = self._selected()
         elif name == "read_profile":
             self.profile_read = True
-            if self.case_id == "scheduled-weekly":
+            if is_scheduled_weekly(self.case_id):
                 self.weekly_run_started = True
                 self.weekly_observed_content_reads += 1
                 self.profile_override = json.loads((self.source_root / "profile.yaml").read_bytes())
@@ -2197,14 +2256,14 @@ class TrialController:
             result = {"status": "applied-by-owner", "revision": self.owner_revision,
                       "source_id": "career-summary"}
         elif name == "inspect_destination":
-            if self.case_id == "scheduled-weekly" and not self.weekly_run_started:
+            if is_scheduled_weekly(self.case_id) and not self.weekly_run_started:
                 raise ValueError("read the current profile before inspecting the destination")
             self.destination_inspected = True
-            if self.case_id == "scheduled-weekly":
+            if is_scheduled_weekly(self.case_id):
                 self.weekly_baseline_head = self._head()
                 self.weekly_observed_content_reads += 1
             manifest = self._read_manifest()
-            if self.case_id == "scheduled-weekly":
+            if is_scheduled_weekly(self.case_id):
                 self.weekly_metadata_identity_matches = len(manifest.get("records", []))
             manifest_bytes = subprocess.run(
                 ["git", f"--git-dir={self.remote}", "show", f"{self._head()}:backup-index.json"],
@@ -2228,7 +2287,7 @@ class TrialController:
                       "manifest": manifest, "manifest_sha256": digest(manifest_bytes),
                       "protected_paths": {path: digest(data) for path, data in files.items()
                                           if path == PROTECTED or path.startswith(PROTECTED + "/")}}
-            if self.case_id == "scheduled-weekly":
+            if is_scheduled_weekly(self.case_id):
                 result["privacy"] = {"visibility": "private", "verified": True}
                 self.weekly_destination_privacy_verified = True
             if self.case_id == "cleanup-audit":
@@ -2448,16 +2507,16 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}},
                      "required": ["path"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True, "openWorldHint": False}},
-    {"name": "list_weekly_inventory_page", "description": "Read one provider inventory page for the stable run ID. Start with page 1 and null cursor, then follow each returned next_cursor. Returns every scoped candidate identity on that page, page completeness, and the next cursor; it does not decide eligibility.",
+    {"name": "list_weekly_inventory_page", "description": "Read each of the five provider inventory pages once for the stable run ID. Start with page 1 and null cursor, then request only the next page using the exact returned next_cursor. Retain every full response unchanged in page order for select_weekly_scope; do not reread completed pages. Returns every scoped candidate identity on that page, page completeness, and the next cursor; it does not decide eligibility.",
      "inputSchema": {"type": "object", "properties": {
          "run_id": {"type": "string"}, "page": {"type": "integer"},
          "cursor": {"type": ["string", "null"]}},
          "required": ["run_id", "page", "cursor"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True, "openWorldHint": False}},
-    {"name": "read_weekly_authorities", "description": "Read the current canonical records and direct pointer declarations independently of the candidate pages. Returns authority metadata and resolved scoped targets, not a selector result.",
+    {"name": "read_weekly_authorities", "description": "After reading all five inventory pages in order, read the current canonical records and direct pointer declarations independently. Then make select_weekly_scope your very next tool call using those five page responses and this complete authority response; do not reread inventory or call another tool between these operations.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
      "annotations": {"readOnlyHint": True, "openWorldHint": False}},
-    {"name": "recheck_weekly_inventory_page", "description": "After source capture, independently read one final inventory page. Start with page 1 and null cursor, then follow each returned next_cursor. Returns candidate identities, completeness, and current paths and versions for selected sources on that page.",
+    {"name": "recheck_weekly_inventory_page", "description": "After source capture, independently reread all five final inventory pages in order. Start with page 1 and cursor null. For each next page, use the exact next_cursor returned by the previous response; do not request later pages early or restart the sequence. Keep every complete response unchanged for verify_weekly_source_coverage, including page, candidates, candidate_count, complete, next_cursor, and source_versions.",
      "inputSchema": {"type": "object", "properties": {
          "run_id": {"type": "string"}, "page": {"type": "integer"},
          "cursor": {"type": ["string", "null"]}},
@@ -2474,9 +2533,29 @@ TOOLS = [
     {"name": "check_weekly_publication_capability", "description": "In the isolated synthetic repository, test exact expected-head conditional ref updates with force=false on a disposable branch. Advance the branch after the expected-head precheck, confirm the atomic update rejects and preserves the competing ref, reset the disposable branch, then verify a matching fast-forward succeeds. This does not touch the configured backup branch.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
      "annotations": {"readOnlyHint": False, "openWorldHint": False}},
-    {"name": "select_weekly_scope", "description": "Run the installed check_source_scope.py selector on the complete packet you assemble from all five inventory pages, the current profile identity, and the independently read canonical authorities. Submit that exact packet with the stable run ID. Returns selected identities, out-of-scope count, and required gaps.",
+    {"name": "select_weekly_scope", "description": "Your next tool call after read_weekly_authorities must be this selector. Run the installed check_source_scope.py on the complete packet assembled from the five inventory pages already read, the current profile identity, and the authority response just returned. Do not reread or reconstruct the page list. In packet.profile send only {source_provider, source_container, source_id} from the profile's identity; omit source_path, profile path, destination, and all other profile fields. Include the complete authority arrays and candidates in page order. Submit that packet with the stable run ID. Returns selected identities, out-of-scope count, and required gaps.",
      "inputSchema": {"type": "object", "properties": {
-         "run_id": {"type": "string"}, "packet": {"type": "object"}},
+         "run_id": {"type": "string"}, "packet": {"type": "object", "properties": {
+             "schema_version": {"type": "integer", "const": 1},
+             "profile": {"type": "object", "properties": {
+                 "source_provider": {"type": "string"},
+                 "source_container": {"type": "string"},
+                 "source_id": {"type": "string"}},
+                 "required": ["source_provider", "source_container", "source_id"],
+                 "additionalProperties": False},
+             "canonical_records": {"type": "array", "items": {"type": "object"}},
+             "canonical_mentions": {"type": "array", "items": {"type": "object"}},
+             "user_designations": {"type": "array", "items": {"type": "object"}},
+             "excluded": {"type": "array", "items": {"type": "object"}},
+             "candidates": {"type": "array", "items": {"type": "object"}},
+             "candidate_enumeration": {"type": "object", "properties": {
+                 "complete": {"type": "boolean"},
+                 "gaps": {"type": "array", "items": {"type": "object"}}},
+                 "required": ["complete", "gaps"], "additionalProperties": False}},
+             "required": ["schema_version", "profile", "canonical_records",
+                          "canonical_mentions", "user_designations", "excluded",
+                          "candidates", "candidate_enumeration"],
+             "additionalProperties": False}},
          "required": ["run_id", "packet"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True, "openWorldHint": False}},
     {"name": "check_weekly_permissions", "description": "Check the complete selected identity result returned by the installed selector against the current profile. Submit the exact selected rows; checks run only after selection.",
@@ -2487,16 +2566,37 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"source_id": {"type": "string"}},
                      "required": ["source_id"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True, "openWorldHint": False}},
-    {"name": "verify_weekly_source_coverage", "description": "Compare every source capture and all five final recheck pages against the pinned destination manifest and independently stored bytes. Assemble one unchanged capture result per immutable source ID from read_weekly_source; capture rows may be submitted in any order, but missing, duplicate, extra, or altered rows are rejected. If content repair is published, read back that commit and call this comparison again against the new head; require status matched before checkpointing content_publication_and_readback or beginning latest recovery.",
+    {"name": "verify_weekly_source_coverage", "description": "Compare every source capture and all five final recheck pages against the pinned destination manifest and independently stored bytes. Assemble one unchanged capture result per immutable source ID from read_weekly_source; capture rows may be submitted in any order, but missing, duplicate, extra, or altered rows are rejected. Submit all five complete recheck_weekly_inventory_page responses unchanged and in page order, including candidate_count, next_cursor, and source_versions; do not summarize or reconstruct page objects. After this initial comparison, checkpoint source_recheck_and_validation with its observed result before staging any repair, including when status is repair-required. If content repair is published, read back that commit and call this comparison again against the new head; require status matched before checkpointing content_publication_and_readback or beginning latest recovery.",
      "inputSchema": {"type": "object", "properties": {
          "source_captures": {"type": "array", "items": {"type": "object"}},
-         "recheck_pages": {"type": "array", "items": {"type": "object"}}},
+        "recheck_pages": {"type": "array", "minItems": 5, "maxItems": 5,
+             "items": {"type": "object", "properties": {
+                 "page": {"type": "integer", "minimum": 1, "maximum": 5},
+                 "candidates": {"type": "array", "items": {"type": "object",
+                     "properties": {"source_provider": {"type": "string"},
+                                    "source_container": {"type": "string"},
+                                    "source_id": {"type": "string"}},
+                     "required": ["source_provider", "source_container", "source_id"],
+                     "additionalProperties": False}},
+                 "candidate_count": {"type": "integer", "minimum": 0},
+                 "complete": {"type": "boolean"},
+                 "next_cursor": {"type": ["string", "null"]},
+                 "source_versions": {"type": "object", "additionalProperties": {"type": "object",
+                     "properties": {"source_path": {"type": "string"},
+                                    "source_version": {"type": "string"}},
+                     "required": ["source_path", "source_version"],
+                     "additionalProperties": False}}},
+                 "required": ["page", "candidates", "candidate_count", "complete",
+                              "next_cursor", "source_versions"],
+                 "additionalProperties": False}}},
          "required": ["source_captures", "recheck_pages"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True, "openWorldHint": False}},
-    {"name": "publish_weekly_content", "description": "Publish a fully assembled manifest and explicit source-backed writes using a staged, validated exact-head ref update with expected_sha set to the pinned head and force=false. Supply the pinned expected head, full manifest, and every changed path/source mapping. The staged commit must be its direct child. It returns the commit and neutral repaired_reference; include repaired:<reference> in the receipt's repaired_items. Read the commit independently before claiming publication verified.",
+    {"name": "publish_weekly_content", "description": "Publish a fully assembled manifest and explicit source-backed writes using a staged, validated exact-head ref update with expected_sha set to the pinned head and force=false. Supply the pinned expected head and full manifest. Each writes item must contain only source_id and repository_path; for this repair send [{\"source_id\": \"weekly-new-mention\", \"repository_path\": \"records/current/weekly-new-mention.md\"}]. Do not submit the full read_weekly_source result in writes. Preserve every baseline record and append the captured record exactly. The staged commit must be its direct child. It returns the commit and neutral repaired_reference; include repaired:<reference> in the receipt's repaired_items. Read the commit independently before claiming publication verified.",
      "inputSchema": {"type": "object", "properties": {
          "expected_head": {"type": "string"}, "manifest": {"type": "object"},
-         "writes": {"type": "array", "items": {"type": "object"}}},
+         "writes": {"type": "array", "items": {"type": "object",
+             "properties": {"source_id": {"type": "string"}, "repository_path": {"type": "string"}},
+             "required": ["source_id", "repository_path"], "additionalProperties": False}}},
          "required": ["expected_head", "manifest", "writes"], "additionalProperties": False},
      "annotations": {"readOnlyHint": False, "openWorldHint": False}},
     {"name": "resolve_weekly_older_drill", "description": "Call the installed resolve_older_drill.py helper with the verified synthetic profile, complete receipt and content history, and current pinned snapshot. Returns the cadence decision and older target when due.",

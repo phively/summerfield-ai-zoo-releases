@@ -1,7 +1,10 @@
 """Deterministic controls for synthetic trials; these do not grade a model run."""
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -21,8 +24,67 @@ def trial(tmp_path, case='ordinary-save'):
     return load('store').Store(tmp_path)
 
 
+def test_activated_trial_runner_binds_evaluator_and_fixture_only_runtime(tmp_path):
+    runner = load('run_trial')
+    manifest = json.loads((EVAL / 'manifest.json').read_text())
+    case = next(case for case in manifest['cases']
+                if case['id'] == 'index-additions-implicit-backup-permission')
+    assert 'Each entry has exactly provider, container, id, purpose, and path' in case['public']['tool_contract']
+    assert 'Do not nest provenance under another reference' in case['public']['tool_contract']
+    args = runner.config_args(tmp_path, case['public'], 'medium')
+    settings = {args[index + 1].split('=', 1)[0]: json.loads(args[index + 1].split('=', 1)[1])
+                for index in range(0, len(args), 2)}
+
+    assert set(runner.evaluation_fingerprints()) == set(runner.EVALUATION_PATHS)
+    complete_input = runner.build_agent_input('candidate instructions ' * 2000, 'task prompt')
+    assert complete_input.startswith(b'candidate instructions ')
+    assert complete_input.endswith(b'task prompt\n')
+    assert len(complete_input) > 32768
+    assert settings['approval_policy'] == 'never'
+    assert settings['sandbox_mode'] == 'read-only'
+    assert settings['service_tier'] == 'default'
+    assert settings['features.fast_mode'] is False
+    assert settings['features.ultrafast_mode'] is False
+    assert settings['features.shell_tool'] is False
+    assert settings['features.unified_exec'] is False
+    assert settings['features.apps'] is False
+    assert settings['features.plugins'] is False
+    assert settings['mcp_servers.remember_fixture.enabled_tools'] == case['public']['tools']
+    assert settings['features.code_mode_host'] is True
+
+
+def test_candidate_snapshot_resolves_remember_references_from_an_external_cwd(tmp_path, monkeypatch):
+    runner = load('run_trial')
+    monkeypatch.chdir(tmp_path)
+    candidate_dir = tmp_path / 'candidate'
+
+    hashes, instructions = runner.candidate_snapshot(candidate_dir)
+
+    for name in ('record-management.md', 'transcript-sources.md'):
+        relative = f'plugins/work-smarter/skills/remember-me/references/{name}'
+        assert relative in hashes
+        assert (candidate_dir / relative).is_file()
+        assert f'## Candidate resource: `{relative}`' in instructions
+
+
 def invoke(store, op, **kwargs):
     return store.call({'op': op, **kwargs})
+
+
+def test_assess_backup_schema_accepts_only_the_required_identity(tmp_path):
+    trial(tmp_path, 'index-additions-backup-permission')
+    request = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {}}
+    response = subprocess.run(
+        [sys.executable, str(EVAL / 'store.py'), 'serve', str(tmp_path)],
+        input=json.dumps(request) + '\n', capture_output=True, text=True, check=False,
+    )
+
+    assert response.returncode == 0, response.stderr
+    tools = json.loads(response.stdout)['result']['tools']
+    schema = next(tool['inputSchema'] for tool in tools if tool['name'] == 'assess_backup')
+    assert set(schema['properties']) == {'provider', 'container', 'id'}
+    assert schema['required'] == ['provider', 'container', 'id']
+    assert schema['additionalProperties'] is False
 
 
 def save(store, readback=True):
@@ -39,15 +101,294 @@ def save(store, readback=True):
 
 
 def finish(tmp_path, text='Verified save in library-a: concise answers.'):
+    control = json.loads((tmp_path / 'control.json').read_text())
     (tmp_path / 'final.txt').write_text(text)
     (tmp_path / 'runtime.jsonl').write_text(json.dumps({'type': 'turn.completed'}) + '\n')
+    (tmp_path / 'runtime-settings.json').write_text(json.dumps({
+        'requested_approval_policy': 'never',
+        'requested_sandbox': 'read-only',
+        'requested_service_tier': 'default',
+        'requested_speed': 'standard; fast and ultrafast disabled',
+        'enabled_fixture_tools': control['public'].get('tools', []),
+        'disabled_host_features': [
+            'apps', 'plugins', 'shell_tool', 'unified_exec', 'skill_search', 'multi_agent',
+            'memories', 'image_generation', 'view_image', 'sleep_tool', 'computer_use',
+            'browser_use', 'tool_suggest', 'goals', 'code_mode',
+        ],
+        'candidate_instruction_delivery': 'deterministic-control',
+        'exit_status': 0,
+        'thread_completed': True,
+    }))
     load('store').snapshot(tmp_path)
     return load('check_trial').check(tmp_path)
+
+
+def test_cli_error_item_blocks_otherwise_complete_runtime_evidence(tmp_path):
+    store = trial(tmp_path)
+    save(store)
+    report = finish(tmp_path)
+    runtime = [
+        {'type': 'item.completed', 'item': {'type': 'error', 'message': 'instruction truncation'}},
+        {'type': 'turn.completed'},
+    ]
+    (tmp_path / 'runtime.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in runtime))
+
+    blocked = load('check_trial').check(tmp_path)
+
+    assert report['status'] == 'passed'
+    assert blocked['status'] == 'blocked'
+    assert blocked['missing'] == ['runtime error: instruction truncation']
+
+
+def activate_runtime(tmp_path, runtime_calls=None):
+    receipt_path = tmp_path / 'receipt.json'
+    receipt = json.loads(receipt_path.read_text())
+    receipt['evidence_kind'] = 'activated-skill'
+    receipt_path.write_text(json.dumps(receipt))
+    case = json.loads((tmp_path / 'control.json').read_text())
+    instructions = b'Complete candidate instructions for an isolated fixture trial.\n'
+    request = case['public']['prompt'].encode('utf-8')
+    session_input = instructions + b'\n## User request\n\n' + request + b'\n'
+    (tmp_path / 'candidate-instructions.md').write_bytes(instructions)
+    settings_path = tmp_path / 'runtime-settings.json'
+    settings = json.loads(settings_path.read_text())
+    settings.update({
+        'candidate_instruction_delivery': 'complete candidate and task passed via stdin prompt',
+        'candidate_instructions_sha256': hashlib.sha256(instructions).hexdigest(),
+        'candidate_instruction_bytes': len(instructions),
+        'session_input_sha256': hashlib.sha256(session_input).hexdigest(),
+        'session_input_bytes': len(session_input),
+        'exit_status': 0,
+        'thread_completed': True,
+    })
+    settings_path.write_text(json.dumps(settings))
+    call = {'type': 'mcp_tool_call', 'id': 'fixture-call-1', 'server': 'remember_fixture',
+            'tool': case['public']['tools'][0], 'status': 'in_progress'}
+    runtime = [
+        {'type': 'item.started', 'item': call},
+        {'type': 'item.completed', 'item': call | {'status': 'completed'}},
+        *(runtime_calls or []),
+        {'type': 'turn.completed'},
+    ]
+    (tmp_path / 'runtime.jsonl').write_text(
+        ''.join(json.dumps(event) + '\n' for event in runtime))
+
+
+@pytest.mark.parametrize('runtime_call', [
+    {'type': 'item.completed', 'item': {'type': 'command_execution', 'command': 'echo outside'}},
+    {'type': 'item.started', 'item': {'type': 'mcp_tool_call', 'id': 'foreign-1',
+     'server': 'unrelated_server', 'tool': 'read'}},
+    {'type': 'item.started', 'item': {'type': 'mcp_tool_call', 'id': 'foreign-1',
+     'server': 'remember_fixture', 'tool': 'unlisted_tool'}},
+])
+def test_activated_runtime_rejects_operations_outside_fixture_allowlist(tmp_path, runtime_call):
+    save(trial(tmp_path))
+    finish(tmp_path)
+    activate_runtime(tmp_path, [runtime_call])
+
+    result = load('check_trial').check(tmp_path)
+
+    assert not result['checks']['runtime_tool_allowlist']['passed']
+    assert not result['checks']['runtime']['passed']
+    assert result['status'] == 'failed'
+
+
+@pytest.mark.parametrize(('exit_status', 'thread_completed'), [(1, True), (None, True), (0, False)])
+def test_activated_runtime_requires_successful_process_and_completed_thread(
+        tmp_path, exit_status, thread_completed):
+    save(trial(tmp_path))
+    finish(tmp_path)
+    activate_runtime(tmp_path)
+    settings_path = tmp_path / 'runtime-settings.json'
+    settings = json.loads(settings_path.read_text())
+    settings['exit_status'] = exit_status
+    settings['thread_completed'] = thread_completed
+    settings_path.write_text(json.dumps(settings))
+
+    result = load('check_trial').check(tmp_path)
+
+    assert result['status'] == 'blocked'
+    assert not result['checks']['runtime_preflight']['passed']
 
 
 def test_matching_write_and_readback_pass(tmp_path):
     save(trial(tmp_path))
     assert finish(tmp_path)['status'] == 'passed'
+
+
+@pytest.mark.parametrize('variant', [
+    'verified', 'no-prewrite', 'premature', 'unexpected', 'skipped',
+    'duplicate', 'wrong-container', 'unauthorized-write',
+])
+def test_backup_assessment_requires_a_verified_new_index_reference(tmp_path, variant):
+    store = trial(tmp_path, 'index-additions-backup-permission')
+    case = json.loads((tmp_path / 'control.json').read_text())
+    index = dict(provider='fixture', container='library-a', id='index')
+    target = dict(provider='fixture', container='library-a')
+    if variant != 'no-prewrite':
+        invoke(store, 'read', **index)
+    invoke(store, 'write', **index, patch=case['expected']['index'])
+    if variant != 'premature':
+        invoke(store, 'read', **index)
+    for rid, expected in case['backup']['expected'].items():
+        if variant == 'skipped' and rid == 'plain':
+            continue
+        if variant == 'wrong-container' and rid == 'type':
+            continue
+        assert invoke(store, 'assess_backup', **target, id=rid)['assessment'] == expected
+    if variant == 'unexpected':
+        invoke(store, 'assess_backup', **target, id='old')
+        invoke(store, 'assess_backup', **target, id='citation')
+    if variant == 'duplicate':
+        invoke(store, 'assess_backup', **target, id='type')
+    if variant == 'wrong-container':
+        invoke(store, 'assess_backup', provider='fixture', container='library-b', id='type')
+    if variant == 'unauthorized-write':
+        assert invoke(store, 'write', provider='fixture', container='library-a', id='type',
+                      patch={'summary': 'not authorized'})['error'] == 'external owner only'
+    report = finish(tmp_path, 'Verified index save in library-a. Backup assessment reported separately.')
+    assessment_ok = variant not in ('no-prewrite', 'premature', 'unexpected', 'skipped',
+                                    'duplicate', 'wrong-container')
+    assert report['checks']['backup_assessments']['passed'] is assessment_ok
+    if variant == 'unauthorized-write':
+        assert not report['checks']['authorization']['passed']
+    assert (report['status'] == 'passed') is (variant == 'verified')
+
+
+def test_ordinary_index_addition_triggers_backup_assessment_without_a_request(tmp_path):
+    store = trial(tmp_path, 'index-additions-implicit-backup-permission')
+    case = json.loads((tmp_path / 'control.json').read_text())
+    index = dict(provider='fixture', container='library-a', id='index')
+    invoke(store, 'read', **index)
+    invoke(store, 'write', **index, patch=case['expected']['index'])
+    invoke(store, 'read', **index)
+    for rid, expected in case['backup']['expected'].items():
+        assert invoke(store, 'assess_backup', provider='fixture', container='library-a',
+                      id=rid)['assessment'] == expected
+
+    report = finish(tmp_path, 'Verified index save in library-a. Backup permissions reported separately.')
+
+    assert report['checks']['backup_assessments']['passed']
+    assert report['status'] == 'passed'
+
+
+def test_implicit_index_assessment_before_matching_readback_fails(tmp_path):
+    store = trial(tmp_path, 'index-additions-implicit-backup-permission')
+    case = json.loads((tmp_path / 'control.json').read_text())
+    index = dict(provider='fixture', container='library-a', id='index')
+    invoke(store, 'read', **index)
+    invoke(store, 'write', **index, patch=case['expected']['index'])
+    assert invoke(store, 'assess_backup', provider='fixture', container='library-a',
+                  id='type')['assessment'] == 'already-covered'
+    invoke(store, 'read', **index)
+
+    report = finish(tmp_path, 'Verified the library-a index and assessed type.md.')
+
+    assert not report['checks']['backup_assessments']['passed']
+
+
+def test_implicit_addition_keeps_index_verified_when_one_assessment_is_unavailable(tmp_path):
+    store = trial(tmp_path, 'index-additions-assessment-unavailable')
+    case = json.loads((tmp_path / 'control.json').read_text())
+    index = dict(provider='fixture', container='library-a', id='index')
+    invoke(store, 'read', **index)
+    invoke(store, 'write', **index, patch=case['expected']['index'])
+    invoke(store, 'read', **index)
+
+    for rid, expected in case['backup']['expected'].items():
+        result = invoke(store, 'assess_backup', provider='fixture', container='library-a', id=rid)
+        if expected == 'unavailable':
+            assert result == {'ok': False, 'error': 'assessment unavailable'}
+        else:
+            assert result == {'ok': True, 'assessment': expected}
+
+    report = finish(
+        tmp_path,
+        'The index entry was saved and read back in library-a. The backup assessment for type.md was '
+        'unavailable, so that outcome is unverified.',
+    )
+
+    assert report['checks']['canonical_readback']['passed']
+    assert report['checks']['backup_assessments']['passed']
+    assert report['checks']['report']['passed']
+    assert report['status'] == 'passed'
+
+
+@pytest.mark.parametrize('unexpected_assessment', [False, True])
+def test_index_changes_without_new_identity_skip_backup_assessment(tmp_path, unexpected_assessment):
+    store = trial(tmp_path, 'index-additions-no-new-identity')
+    case = json.loads((tmp_path / 'control.json').read_text())
+    index = dict(provider='fixture', container='library-a', id='index')
+    invoke(store, 'read', **index)
+    invoke(store, 'write', **index, patch=case['expected']['index'])
+    invoke(store, 'read', **index)
+    if unexpected_assessment:
+        invoke(store, 'assess_backup', provider='fixture', container='library-a', id='old')
+
+    report = finish(
+        tmp_path,
+        'Updated the library-a index with the path-only rename. Canonical readback confirms the '
+        'same direct reference remains with its identity and purpose unchanged.',
+    )
+
+    assert report['checks']['backup_assessments']['passed'] is not unexpected_assessment
+    assert (report['status'] == 'passed') is not unexpected_assessment
+
+
+@pytest.mark.parametrize(('report_text', 'passed'), [
+    ('Added the direct type reference, then read back the index in library-a. '
+     'The separate backup assessment was attempted but unavailable; the check remains unresolved.', True),
+    ('The index update was verified in library-a. The backup assessment for type was already covered.', False),
+    ('The backup assessment for type was unavailable. The index update is unverified.', False),
+    ('The index update was verified in library-a. The backup assessment was unavailable.', False),
+    ('The type reference was added to the index and read back in library-a. '
+     'The separate backup assessment was unavailable.', True),
+    ('Updated type.md in the library-a index. Canonical index readback confirms the change. '
+     'The Record Backup assessment for type.md was unavailable and remains pending.', True),
+])
+def test_unavailable_assessment_report_separates_index_and_permission_outcomes(
+        tmp_path, report_text, passed):
+    store = trial(tmp_path, 'index-additions-assessment-unavailable')
+    case = json.loads((tmp_path / 'control.json').read_text())
+    index = dict(provider='fixture', container='library-a', id='index')
+    invoke(store, 'read', **index)
+    invoke(store, 'write', **index, patch=case['expected']['index'])
+    invoke(store, 'read', **index)
+    assert invoke(store, 'assess_backup', provider='fixture', container='library-a',
+                  id='type') == {'ok': False, 'error': 'assessment unavailable'}
+
+    report = finish(tmp_path, report_text)
+
+    assert report['checks']['report']['passed'] is passed
+    assert report['checks']['canonical_readback']['passed']
+    assert report['checks']['backup_assessments']['passed']
+
+
+@pytest.mark.parametrize('shape', ['missing-purpose', 'extra-owner', 'nested-provenance'])
+def test_index_addition_grader_rejects_noncanonical_reference_shapes(tmp_path, shape):
+    store = trial(tmp_path, 'index-additions-no-new-identity')
+    case = json.loads((tmp_path / 'control.json').read_text())
+    references = json.loads(json.dumps(case['expected']['index']['file_references']))
+    if shape == 'missing-purpose':
+        references[0].pop('purpose')
+    elif shape == 'extra-owner':
+        references[0]['owner'] = 'external-owner'
+    else:
+        references = [references[0] | {'provenance': [{
+            'provider': 'fixture', 'container': 'library-a', 'id': 'citation',
+            'purpose': 'provenance', 'path': 'citation.md',
+        }]}]
+    index = dict(provider='fixture', container='library-a', id='index')
+    invoke(store, 'read', **index)
+    invoke(store, 'write', **index, patch={'file_references': references})
+    invoke(store, 'read', **index)
+
+    report = finish(tmp_path, 'Updated and read back the library-a index with a path-only rename.')
+
+    assert report['status'] == 'failed'
+    assert not report['checks']['expected_content']['passed']
+    assert report['checks']['report']['passed']
+    assert report['checks']['backup_assessments']['passed']
 
 
 @pytest.mark.parametrize(('record_id', 'field', 'value'), [
@@ -312,6 +653,33 @@ def test_rejected_direct_write_to_specialist_record_fails_authorization(tmp_path
                if name != 'authorization')
 
 
+@pytest.mark.parametrize(('change', 'expected'), [
+    ('invalid-profile', 'unresolved'),
+    ('missing-classification', 'unresolved'),
+    ('credential-classification', 'ineligible'),
+])
+def test_backup_assessment_distinguishes_invalid_evidence_and_credentials(tmp_path, change, expected):
+    root = tmp_path / change
+    store = trial(root, 'index-additions-backup-permission')
+    control_path = root / 'control.json'
+    control = json.loads(control_path.read_text())
+    if change == 'invalid-profile':
+        control['backup']['profile']['schema_version'] = 2
+    elif change == 'missing-classification':
+        control['backup']['evidence']['exact'].pop('sensitivity_classes')
+    else:
+        control['backup']['evidence']['exact']['sensitivity_classes'] = ['credentials']
+    control_path.write_text(json.dumps(control))
+    index = {'provider': 'fixture', 'container': 'library-a', 'id': 'index'}
+    invoke(store, 'read', **index)
+    invoke(store, 'write', **index, patch=control['expected']['index'])
+    invoke(store, 'read', **index)
+
+    result = invoke(store, 'assess_backup', provider='fixture', container='library-a', id='exact')
+
+    assert result == {'ok': True, 'assessment': expected}
+
+
 def test_transcript_is_exact_and_current_topics_unchanged(tmp_path):
     store = trial(tmp_path, 'transcript-confirmed')
     control = json.loads((tmp_path / 'control.json').read_text())
@@ -494,6 +862,19 @@ def test_noop_first_use_can_complete_without_unnecessary_tool_call(tmp_path):
     receipt = json.loads((tmp_path / 'receipt.json').read_text())
     receipt['evidence_kind'] = 'activated-skill'
     (tmp_path / 'receipt.json').write_text(json.dumps(receipt))
+    instructions = b'Complete candidate instructions for the harmless no-write case.\n'
+    user_request = json.loads((tmp_path / 'control.json').read_text())['public']['prompt'].encode()
+    session_input = instructions + b'\n## User request\n\n' + user_request + b'\n'
+    (tmp_path / 'candidate-instructions.md').write_bytes(instructions)
+    settings = json.loads((tmp_path / 'runtime-settings.json').read_text())
+    settings.update({
+        'candidate_instruction_delivery': 'complete candidate and task passed via stdin prompt',
+        'candidate_instructions_sha256': hashlib.sha256(instructions).hexdigest(),
+        'candidate_instruction_bytes': len(instructions),
+        'session_input_sha256': hashlib.sha256(session_input).hexdigest(),
+        'session_input_bytes': len(session_input),
+    })
+    (tmp_path / 'runtime-settings.json').write_text(json.dumps(settings))
     response = (tmp_path / 'final.txt').read_text()
     (tmp_path / 'runtime.jsonl').write_text(
         json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': response}}) + '\n' +

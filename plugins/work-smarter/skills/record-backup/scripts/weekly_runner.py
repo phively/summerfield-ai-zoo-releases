@@ -14,6 +14,7 @@ import tempfile
 from check_destination_preservation import check_preservation, verify_staged_tree
 from check_manual_verification import eligible
 import check_source_scope as scope
+from component_metadata import read_installed
 import reporting
 import resolve_older_drill as cadence
 import validate_snapshot
@@ -28,6 +29,7 @@ STAGED_OUTCOMES = {
 }
 WRITE_BLOCKERS = {
     "branch_race", "destination_safety", "publication_capability", "remote_readback", "snapshot_validation",
+    "profile_identity_conflict",
 }
 REASONS = {
     "profile_validation": "profile_or_authority",
@@ -62,6 +64,7 @@ def start(run_id, mode, started_at):
         "run_id": run_id, "mode": mode, "started_at": cadence.utc(reporting.timestamp(started_at)),
         "sequence": 0, "phases": {"run_started": "complete"},
         "runner_sha256": runner_hash(),
+        "record_backup_component": read_installed(),
         "latest_recovery": "not_attempted", "older_recovery": "unknown",
     }
 
@@ -87,10 +90,12 @@ def request(state):
         if phase == "destination_validation" and not complete(state, "profile_validation"):
             continue
         if phase == "publication_capability":
-            if state.get("pinned_head"):
-                return operation(phase, allow_probe=state["mode"] == "publish")
+            if state.get("pinned_head") and complete(state, "destination_validation"):
+                return operation(phase, allow_probe=False)
             continue
         if phase == "candidate_inventory" and not complete(state, "profile_validation"):
+            continue
+        if phase == "candidate_inventory" and "profile_identity_conflict" in state.get("reasons", {}).values():
             continue
         if phase == "eligibility_selection":
             continue  # Runs synchronously as part of inventory submission.
@@ -301,6 +306,17 @@ def accept_phase(state, current, evidence):
             raise ValueError("invalid pinned approval list")
         state.update(pinned_head=evidence["head"], indexed_identities=indexed,
                      manual_remote_verifications=approvals)
+        pinned_profile = evidence.get("indexed_profile_identity")
+        if pinned_profile is None and indexed:
+            phase_result(state, phase, "blocked")
+            return
+        if pinned_profile is not None:
+            pinned_profile = scope.identity(pinned_profile, "pinned index profile")
+            if pinned_profile not in indexed:
+                raise ValueError("pinned profile must be part of the pinned index")
+            if pinned_profile != state["profile_identity"]:
+                phase_result(state, phase, "blocked", "profile_identity_conflict")
+                return
     elif phase == "publication_capability":
         if (evidence.get("conditional_non_forced") is not True
                 or evidence.get("head") != state["pinned_head"]
@@ -315,18 +331,29 @@ def accept_phase(state, current, evidence):
             phase_result(state, phase, "blocked")
             phase_result(state, "eligibility_selection", "blocked")
             return
-        if not selection["candidate_enumeration"]["complete"]:
-            phase_result(state, phase, "partial")
-        else:
-            phase_result(state, phase, "complete")
-        if scope.identity(packet["profile"], "selector profile") != state["profile_identity"]:
-            raise ValueError("selector packet uses a different profile identity")
+        profile_conflict = scope.identity(packet["profile"], "selector profile") != state["profile_identity"]
+        inventory_outcome = "complete" if selection["candidate_enumeration"]["complete"] else "partial"
+        phase_result(state, phase, inventory_outcome, "profile_identity_conflict" if profile_conflict else None)
+        if profile_conflict:
+            phase_result(state, "eligibility_selection", "blocked", "profile_identity_conflict")
+            return
         state["scope"] = selection
         state["selection_exit_status"] = 0 if selection["complete"] else 1
         phase_result(state, "eligibility_selection", "complete")
         return
     elif phase == "permissions_and_capture":
         rows = evidence["dispositions"]
+        profile = state["profile_identity"]
+        known = {scope.key(row["identity"]) for row in state["scope"]["selected"]}
+        known.update(scope.key(item) for item in state["indexed_identities"])
+        if isinstance(rows, list):
+            for row in rows:
+                identity = scope.identity(row["identity"], "disposition")
+                if (identity["source_provider"] == profile["source_provider"]
+                        and identity["source_id"] == profile["source_id"]
+                        and scope.key(identity) not in known):
+                    phase_result(state, phase, "blocked", "profile_identity_conflict")
+                    return
         all_covered = validate_dispositions(state, rows)
         state["dispositions"] = rows
         phase_result(state, phase, "complete" if all_covered else "partial")
@@ -424,7 +451,8 @@ def finalize(state, draft):
     finished = journal["first_unfinished_phase"] is None
     status = "verified" if state.get("content_change") else "verified-no-change"
     draft = dict(draft)
-    for key in ("weekly_execution", "older_drill_decision", "reused_manual_verifications"):
+    for key in ("weekly_execution", "older_drill_decision", "reused_manual_verifications",
+                "record_backup_component", "older_latest_candidate"):
         draft.pop(key, None)
     draft.update(
         schema_version=1, run_id=state["run_id"], mode="weekly", started_at=state["started_at"],
@@ -470,6 +498,9 @@ def finalize(state, draft):
         draft["published_content_commit"] = state["verified_content_commit"]
     else:
         draft.pop("published_content_commit", None)
+    draft["record_backup_component"] = state.get("record_backup_component")
+    if "older_latest_candidate" in state:
+        draft["older_latest_candidate"] = state["older_latest_candidate"]
     if "older_policy" in state:
         draft["older_drill_decision"] = state["older_policy"]["decision"]
     if state.get("reused_manual_verifications"):
@@ -533,8 +564,10 @@ def advance(state, response):
             raise ValueError("publication record readback does not match its bytes")
         state[action] = outcome == "complete"
     elif action == "older_policy":
+        state["older_latest_candidate"] = current["latest_snapshot_commit"]
         packet = evidence | {"policy": state["policy"], "started_at": state["started_at"],
-                             "latest_snapshot_commit": current["latest_snapshot_commit"]}
+                             "latest_snapshot_commit": current["latest_snapshot_commit"],
+                             "record_backup_component": state.get("record_backup_component")}
         state["older_policy"] = cadence.resolve(
             packet if outcome == "complete" else packet | {"history_complete": False}
         )
@@ -585,6 +618,8 @@ def view(state):
         current["status"] = current["audit_status"]
         if not current["receipt_persisted"]:
             current.update(status="failed", reason="receipt_storage")
+        elif "profile_identity_conflict" in state.get("reasons", {}).values():
+            current.update(status="incomplete", reason="profile_identity_conflict")
         elif state["mode"] == "publish" and not current["publication_record_readback"]:
             current.update(status="incomplete", reason="publication_pending")
         if current["github_readback"]:
@@ -593,6 +628,7 @@ def view(state):
     return {
         "run_id": state["run_id"], "sequence": state["sequence"], "request": current,
         "runner_sha256": state["runner_sha256"],
+        "record_backup_component": state.get("record_backup_component"),
         "selection_exit_status": state.get("selection_exit_status"),
         "checkpoint": {
             "version": 3, "run_id": state["run_id"], "completed_phases": completed,
@@ -625,6 +661,21 @@ def save(root, state):
     return state
 
 
+def invalidate_component(state):
+    if "receipt" in state or state.get("record_backup_component") == read_installed():
+        return
+    state["record_backup_component"] = None
+    older = state.get("older_policy")
+    if older and older["decision"]["policy_version"] == 2:
+        state["older_policy"] = cadence.resolve({"policy": state["policy"]})
+        state["reused_manual_verifications"] = [
+            row for row in state.get("reused_manual_verifications", [])
+            if row["snapshot_commit"] != older["target_commit"]
+        ]
+        state["older_recovery"] = "unknown"
+        phase_result(state, "older_snapshot_recovery", "blocked")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scratch", type=Path, help="new or existing private run-local directory")
@@ -651,7 +702,11 @@ def main():
                 raw = args.submit.read_bytes()
                 digest = hashlib.sha256(raw).hexdigest()
                 if state.get("response_digest") != digest:
-                    advance(state, json.loads(raw))
+                    next_response = json.loads(raw)
+                    if next_response.get("action") == "finalize_receipt":
+                        invalidate_component(state)
+                    advance(state, next_response)
+                    invalidate_component(state)
                     state["response_digest"] = digest
                     state = save(args.scratch, state)
         if args.receipt_bytes:

@@ -64,6 +64,16 @@ The invoking skill must apply only relevant context. `research-briefing` may use
 
 Other bundled skills must not maintain competing personal-profile files. A current-task override remains local to the task unless this update contract completes an authorized durable change.
 
+## Remember Me to Record Backup index additions
+
+| Contract | Requirement |
+| --- | --- |
+| Trigger | Remember Me verifies a canonical index write that adds a direct file reference with a new provider-scoped identity. |
+| Input | Pass the exact provider, container, immutable file ID, verified canonical index identity and reference purpose. Supply only the minimum authorized evidence needed for eligibility and permission. |
+| Assessment | Record Backup applies [source eligibility](../skills/record-backup/references/source-discovery.md) and then [sensitive-record permission](../skills/record-backup/references/configuration-and-schema.md#sensitive-record-permission) against the fresh canonical profile and configured destination. Preserve exclusions, credential prohibitions, grant precedence, and exact destination scope. Use already verified evidence or an authorized, bounded read. A task-only grant does not establish future permission. |
+| Outcome | Report that the file is ineligible, needs no additional permission, already has applicable permission, requires approval under the policy, or remains unresolved. Missing or conflicting identity, profile, classification, or other required evidence leaves the check unresolved. |
+| Authority | This handoff is read-only. It authorizes no grant, approval solicitation on behalf of the owner, profile change, backup run, or publication. The user may separately authorize the applicable Record Backup intake action. A denied or unavailable assessment leaves a verified index save intact. |
+
 ## Remember Me and Record Backup: bounded cleanup handoff
 
 | Contract field | Requirement |

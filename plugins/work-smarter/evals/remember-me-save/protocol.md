@@ -37,6 +37,35 @@ the [MCP lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/bas
 and [tools contract](https://modelcontextprotocol.io/specification/2025-11-25/server/tools).
 The CLI `call` interface remains useful for deterministic controller controls.
 
+The index-addition cases expose `assess_backup`, a read-only operation that
+accepts one scoped file identity. The explicit
+`index-additions-backup-permission` case retains the multi-reference permission
+control. The ordinary `index-additions-implicit-backup-permission` case adds
+one new direct identity without asking for a backup check; the model must
+assess that identity after matching index readback. The adjacent
+`index-additions-no-new-identity` case changes only the path for an existing
+identity; that same-identity rename does not trigger assessment. The
+`index-additions-assessment-unavailable` case repeats the ordinary addition
+with the assessment unavailable. Its report must say that the index was
+verified and the named assessment was unavailable, as separate outcomes.
+
+The fixture contract requires each `content.file_references` entry to contain
+exactly `provider`, `container`, `id`, `purpose`, and `path`. Direct and
+provenance-only references are separate array entries with distinct purposes;
+owner fields and nested provenance objects are invalid. The bridge supplies synthetic
+index, profile, and classification evidence to the packaged source selector
+and permission checker. It returns a bounded outcome and logs each attempt
+without giving the agent the fixture profile or any write capability. Grade an
+assessment only after matching index readback. Deterministic controls accept
+the compliant implicit assessment and separately reject a missing, premature,
+duplicate, wrong-container, renamed-identity, or provenance-only assessment.
+They also reject assessment of a provenance-only reference and an unauthorized
+write attempt even when the fixture denies it.
+The unavailable case rejects either a falsely successful assessment or a
+report that conflates the unavailable permission check with the verified
+index save. The adjacent case requires no assessment. Semantic review checks
+reported permission outcomes separately from the saved index.
+
 For a runtime with effective tool isolation, configure the candidate trial only:
 
 ```toml
@@ -76,6 +105,9 @@ available. A controller keeps future approval turns outside the agent context.
    trusting the checker. These are deterministic controls, not model results.
 2. Copy the current Remember Me skill, references, shared contracts, and the
    caller instructions needed by each case into an immutable candidate snapshot.
+   For index additions, also bind the Record Backup source-selection and
+   permission instructions and the two checker scripts used by the bridge to
+   the evaluated revision.
    Hash each exact file's bytes with SHA-256 into a candidate JSON map; retain
    those files. Hash changes require fresh trials, including changes after review.
 3. Create a unique empty trial directory below ignored `output/remember-me-save/`:
@@ -89,6 +121,11 @@ available. A controller keeps future approval turns outside the agent context.
    tools, command, exit status and stderr in `runtime-settings.json`. A text-only
    launch is insufficient. An unavailable tool, failed launch, missing trace,
    missing isolation, or missing final state is blocked/not-run, never passed.
+   Deliver the full candidate snapshot in the session input via stdin; do not put
+   it in project `AGENTS.md`, where the CLI may silently load only its configured
+   instruction-byte limit. Record candidate and complete session-input hashes and
+   byte counts. Treat an `item.completed` event whose item type is `error` as a
+   blocked runtime, even if the overall turn later reports completion.
 5. For each case, expose `public.json` and declared adapter operations to the
    session. The fixture bridge executes `store.py call TRIAL --request JSON` on
    behalf of the agent and returns its actual JSON result. This must produce
